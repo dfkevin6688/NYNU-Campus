@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'cn.nynu.campusdemo'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'cn.nynu.campusdemo'
+        minSdk 26
+        targetSdk 34
+        versionCode 27
+        versionName '0.1'
+        def origin = providers.gradleProperty('nynuServiceOrigin').orElse('').get()
+        if (origin && !origin.matches('https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_-]+)?/?')) {
+            throw new GradleException('nynuServiceOrigin must be an HTTPS origin')
+        }
+        resValue 'string', 'campus_service_origin', origin
+    }
+}

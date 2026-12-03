@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#16253c"><meta name="color-scheme" content="light dark">
+<script>
+const themeMedia = matchMedia("(prefers-color-scheme: dark)");
+let themeMode = "system", fontScale = 1;
+try {
+  const saved = localStorage.getItem("nynu-theme");
+  if (saved === "light" || saved === "dark") themeMode = saved;
+  const scale = Number(localStorage.getItem("nynu-font-scale"));
+  if (scale >= 0.85 && scale <= 1.45) fontScale = scale;
+} catch {}
+function resolvedTheme() {
+  if (themeMode !== "system") return themeMode;
+  const dark = window.CampusAccount?.systemDark?.() ?? themeMedia.matches;
+  return dark ? "dark" : "light";
+}
+document.documentElement.dataset.theme = resolvedTheme();
+document.documentElement.style.setProperty("--font-scale", fontScale);
+</script><title>南师一览 · 校园工作台</title><link rel="stylesheet" href="style.css"></head>
+<body><img id="glass-wall" alt="" aria-hidden="true" src="tidal-glass.webp"><div class="shell"><header></header><main id="main"></main></div><nav id="nav" aria-label="主导航"></nav><dialog id="dialog"><div id="sheet"></div></dialog><div class="toast" role="status" id="toast"></div><script src="calendar.js"></script><script src="academics.js"></script><script src="sync-status.js"></script><script src="gestures.js"></script><script src="widget-cache.js"></script><script src="services.js"></script><script src="app.js"></script><script src="optics.js"></script></body></html>
+

@@ -1,0 +1,263 @@
+"use strict";
+
+const swipeEdgeInset = 28;
+const swipeAxisSlop = 8;
+const swipeFlickWindow = 90;
+const swipeMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let gesture = null;
+let sliding = null;
+let deferredSwipeRender = false;
+let suppressTap = 0;
+let preparedTrack = null;
+let preparedPages = new Map();
+
+function adjacentSwipePage(direction) {
+  if (tab === "grid") {
+    if (!canFlip(direction)) return null;
+    return {action:direction > 0 ? "next" : "prev", html:scheduleGrid(week + direction, null).html};
+  }
+  const filters = tab === "tasks" ? ["all", "today", "later"] : ["current", "history"];
+  const active = tab === "tasks" ? taskFilter : gradeFilter;
+  const target = filters[filters.indexOf(active) + direction];
+  if (!target) return null;
+  return tab === "tasks" ? {action:"filter-" + target, html:taskContent(target)} :
+    {action:"grade-filter-" + target, html:gradeContent(target)};
+}
+
+
+function swipeViewport(content, scoped = false, extraClass = "") {
+  return '<div class="swipe-viewport' + (scoped ? ' swipe-scoped' : '') + extraClass +
+    '"><div class="swipe-track"><div class="swipe-current">' + content + '</div></div></div>';
+}
+function pillOffset(index) {
+  return "translate3d(calc(" + (index * 100) + "% + " + (index * 2) + "px), 0, 0)";
+}
+function swipeFilters(filters, active, prefix) {
+  const selected = filters.findIndex(([id]) => id === active);
+  return '<div class="filters swipe-filters" style="--filters:' + filters.length + '">' +
+    '<span class="swipe-pill" aria-hidden="true" style="transform:' + pillOffset(selected) + '"></span>' +
+    filters.map(([id, label]) => '<button aria-pressed="' + (id === active) +
+      '" data-act="' + prefix + id + '">' + label + '</button>').join("") + '</div>';
+}
+function measureSwipeRegion(track) {
+  if (track.parentElement.classList.contains("swipe-scoped")) {
+    track.parentElement.style.setProperty("--swipe-top",
+      Math.round(track.getBoundingClientRect().top + window.scrollY) + "px");
+  }
+}
+function prepareSwipe(track) {
+  if (!track?.isConnected || sliding) return;
+  if (track !== preparedTrack) {
+    preparedTrack = track;
+    preparedPages = new Map();
+    measureSwipeRegion(track);
+  }
+  for (const direction of [-1, 1]) {
+    if (preparedPages.has(direction)) continue;
+    const next = adjacentSwipePage(direction);
+    if (!next) continue;
+    const panel = document.createElement("div");
+    panel.className = "swipe-adjacent";
+    panel.style.insetInlineStart = (direction * 100) + "%";
+    panel.inert = true;
+    panel.setAttribute("aria-hidden", "true");
+    panel.innerHTML = next.html;
+    track.append(panel);
+    preparedPages.set(direction, {panel, action:next.action});
+  }
+}
+function queueSwipePreparation() {
+  const track = $("main").querySelector(".swipe-track");
+  if (!track) {
+    preparedTrack = null;
+    preparedPages.clear();
+    return;
+  }
+  // Mount the first pair in the same render as the timetable, before any touch.
+  if (tab === "grid" && track !== preparedTrack) {
+    prepareSwipe(track);
+    return;
+  }
+  const warm = () => prepareSwipe(track);
+  if (window.requestIdleCallback) window.requestIdleCallback(warm, {timeout:120});
+  else requestAnimationFrame(warm);
+}
+function deferRenderDuringSwipe() {
+  if (!sliding) return false;
+  deferredSwipeRender = true;
+  return true;
+}
+
+function swipeTranslate(offset) {
+  return "translate3d(" + offset + "px, 0, 0)";
+}
+function updateSwipeFrame(drag) {
+  if (drag.frame) return;
+  drag.frame = requestAnimationFrame(() => {
+    drag.frame = 0;
+    if (sliding !== drag) return;
+    drag.track.style.transform = swipeTranslate(drag.distance);
+    if (drag.pill) drag.pill.style.transform = pillOffset(drag.index - drag.distance / drag.width);
+  });
+}
+
+function clearSwipe(drag, action, page) {
+  if (drag.frame) cancelAnimationFrame(drag.frame);
+  drag.animation?.cancel();
+  drag.pillAnimation?.cancel();
+  drag.track.style.transform = "";
+  drag.track.classList.remove("swipe-moving");
+  if (drag.pill) drag.pill.style.transform = pillOffset(drag.index);
+  sliding = null;
+  const rerender = deferredSwipeRender;
+  deferredSwipeRender = false;
+  if (action && page && !rerender) {
+    // Promote the already rendered page rather than rebuilding it on release.
+    for (const neighbor of drag.pages.values()) {
+      if (neighbor !== page) neighbor.panel.remove();
+    }
+    const outgoing = drag.track.querySelector(".swipe-current");
+    const reverse = Math.sign(drag.distance);
+    const reverseAction = tab === "grid" ? (reverse > 0 ? "next" : "prev") :
+      drag.buttons[drag.index]?.dataset.act;
+    preparedTrack = drag.track;
+    preparedPages = new Map();
+    if (reverseAction && (tab !== "grid" || selectedColumn === null)) {
+      outgoing.className = "swipe-adjacent";
+      outgoing.style.insetInlineStart = (reverse * 100) + "%";
+      outgoing.setAttribute("aria-hidden", "true");
+      outgoing.inert = true;
+      preparedPages.set(reverse, {panel:outgoing, action:reverseAction});
+    } else {
+      outgoing.remove();
+    }
+    page.panel.className = "swipe-current";
+    page.panel.removeAttribute("style");
+    page.panel.removeAttribute("aria-hidden");
+    page.panel.inert = false;
+    if (tab === "grid") {
+      week += action === "next" ? 1 : -1;
+      selectedColumn = null;
+      updateScheduleToolbar(drag.track);
+    } else {
+      if (tab === "grades") gradeFilter = action.slice("grade-filter-".length);
+      else taskFilter = action.slice("filter-".length);
+      drag.buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.act === action)));
+      drag.pill.style.transform = pillOffset(drag.buttons.findIndex(button => button.dataset.act === action));
+      window.scrollTo(0, 0);
+    }
+    queueSwipePreparation();
+  } else if (action) act(action);
+  else if (rerender) render();
+}
+
+function cancelPageSwipe() {
+  gesture = null;
+  if (sliding) clearSwipe(sliding);
+}
+
+document.addEventListener("touchstart", event => {
+  if (event.touches.length !== 1 || $("dialog").open) return;
+  const point = event.touches[0];
+  let target = event.target;
+  if (sliding) {
+    if (!sliding.finish) return;
+    sliding.finish();
+    target = document.elementFromPoint(point.clientX, point.clientY);
+  }
+  gesture = null;
+  suppressTap = 0;
+  if (!target || target.closest("nav, input, textarea, select")) return;
+  if (point.clientX < swipeEdgeInset || point.clientX > innerWidth - swipeEdgeInset) return;
+  const content = target.closest(".swipe-current");
+  const track = content?.parentElement;
+  if (!track) return;
+  prepareSwipe(track);
+  if (!preparedPages.size) return;
+  const filters = track.closest("main").querySelector(".swipe-filters");
+  const buttons = filters ? [...filters.querySelectorAll("button")] : [];
+  gesture = {x:point.clientX, y:point.clientY, track, axis:"", distance:0,
+    pill:filters?.querySelector(".swipe-pill"),
+    buttons, index:buttons.findIndex(button => button.getAttribute("aria-pressed") === "true"),
+    samples:[{x:point.clientX, time:event.timeStamp}], pages:preparedPages};
+}, {passive:true});
+
+document.addEventListener("touchmove", event => {
+  const drag = gesture;
+  if (!drag || $("dialog").open || event.touches.length !== 1) return;
+  const point = event.touches[0];
+  const dx = point.clientX - drag.x, dy = point.clientY - drag.y;
+  if (!drag.axis) {
+    if (Math.abs(dx) > swipeAxisSlop && Math.abs(dx) > 1.18 * Math.abs(dy)) drag.axis = "x";
+    else if (Math.abs(dy) > swipeAxisSlop && Math.abs(dy) > 1.18 * Math.abs(dx)) drag.axis = "y";
+  }
+  if (drag.axis !== "x" || !drag.track?.isConnected || !event.cancelable) return;
+  event.preventDefault();
+  if (!sliding) {
+    sliding = drag;
+    drag.width = drag.track.clientWidth;
+    if (!drag.width) { sliding = null; gesture = null; return; }
+    if (tab !== "grid") drag.track.classList.add("swipe-moving");
+    if (drag.pill) {
+      const top = Math.max(0, -drag.track.getBoundingClientRect().top);
+      for (const page of drag.pages.values()) page.panel.style.insetBlockStart = top + "px";
+    }
+  }
+  const direction = dx < 0 ? 1 : -1;
+  drag.distance = drag.pages.get(direction)?.action ? Math.max(-drag.width, Math.min(drag.width, dx)) : 0;
+  while (drag.samples.length > 1 && event.timeStamp - drag.samples[0].time > swipeFlickWindow) drag.samples.shift();
+  drag.samples.push({x:point.clientX, time:event.timeStamp});
+  updateSwipeFrame(drag);
+}, {passive:false});
+
+document.addEventListener("click", event => {
+  if (performance.now() < suppressTap && event.detail) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
+function endSwipe(event) {
+  const drag = gesture;
+  gesture = null;
+  if (!drag || sliding !== drag) return;
+  suppressTap = performance.now() + 220;
+  const sample = drag.samples.find(point => event.timeStamp - point.time <= swipeFlickWindow);
+  const x = event.changedTouches[0]?.clientX ?? (drag.x + drag.distance);
+  const speed = sample ? Math.abs(x - sample.x) / Math.max(1, event.timeStamp - sample.time) : 0;
+  const distance = Math.abs(drag.distance);
+  const releaseDirection = Math.sign(x - drag.x);
+  const direction = -Math.sign(drag.distance);
+  const flick = distance >= 18 && speed >= .36 && releaseDirection === -direction;
+  const enoughTravel = distance >= Math.min(64, Math.max(36, drag.width * .15));
+  const page = drag.pages.get(direction);
+  const commit = event.type === "touchend" && page?.action && (flick || enoughTravel);
+  const destination = commit ? -direction * drag.width : 0;
+  if (drag.frame) {
+    cancelAnimationFrame(drag.frame);
+    drag.frame = 0;
+  }
+  if (swipeMotion.matches || drag.distance === destination) {
+    clearSwipe(drag, commit ? page.action : null, page);
+    return;
+  }
+  const timing = {duration:commit ? Math.round(205 + 85 * (1 - distance / drag.width)) : 195,
+    easing:"cubic-bezier(.24,.63,.32,1)", fill:"forwards"};
+  drag.animation = drag.track.animate(
+    [{transform:swipeTranslate(drag.distance)}, {transform:swipeTranslate(destination)}], timing);
+  if (drag.pill) drag.pillAnimation = drag.pill.animate([
+    {transform:pillOffset(drag.index - drag.distance / drag.width)},
+    {transform:pillOffset(drag.index - destination / drag.width)}
+  ], timing);
+  drag.finish = () => {
+    if (sliding === drag) clearSwipe(drag, commit ? page.action : null, page);
+  };
+  drag.animation.onfinish = drag.finish;
+}
+document.addEventListener("touchend", endSwipe, {passive:true});
+document.addEventListener("touchcancel", endSwipe, {passive:true});
+window.addEventListener("resize", () => {
+  cancelPageSwipe();
+  if (preparedTrack?.isConnected) measureSwipeRegion(preparedTrack);
+});
+

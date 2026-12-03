@@ -1,0 +1,32 @@
+# Android build artifacts and local tooling
+.gradle/
+.kotlin/
+.idea/
+**/build/
+*.iml
+/local.properties
+/.android/
+
+# Build output, signing keys, environment secrets and personal data
+*.apk
+*.aab
+*.apks
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+signing.properties
+.env
+.env.*
+*.sqlite*
+*.db*
+*.log
+*.har
+*.csv
+/update.json
+*.zip
+/个人数据/
+/课表导出/

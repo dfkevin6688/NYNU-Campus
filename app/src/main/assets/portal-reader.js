@@ -1,0 +1,188 @@
+(async function readAcademicTimetable() {
+  const vpn = "https://vpn.nynu.edu.cn";
+  function fail(code, message) {
+    throw Object.assign(new Error(message), { code });
+  }
+  function academicFrame(win) {
+    if (win.location.origin !== vpn) return null;
+    if (win.location.pathname.endsWith("/nysfjw/frame/home/homepage.jsp"))
+      return win;
+    for (const el of win.document.querySelectorAll("iframe,frame")) {
+      try {
+        const result = academicFrame(el.contentWindow);
+        if (result) return result;
+      } catch {}
+    }
+    return null;
+  }
+  function parseTime(value) {
+    const text = value.normalize("NFKC").replace(/\s+/g, "");
+    const m = text.match(
+      /^\[([^\]]+)周\](?:\(([单双奇偶])\))?(?:星期|周)?([一二三四五六日天])\[(\d+)(?:[-–~至](\d+))?节\]$/,
+    );
+    if (!m) fail("invalid_data", "暂时无法识别教务平台返回的上课时间");
+    const weeks = new Set();
+    for (const part of m[1].split(/[,、]/)) {
+      const range = part.match(/^(\d+)(?:[-~–至](\d+))?$/);
+      if (!range) fail("invalid_data", "教务平台的周次格式无法识别");
+      const lo = +range[1],
+        hi = +(range[2] || range[1]);
+      if (lo < 1 || hi > 24 || hi < lo)
+        fail("invalid_data", "教学周超出支持范围");
+      for (let w = lo; w <= hi; w++)
+        if (!m[2] || w % 2 === ("单奇".includes(m[2]) ? 1 : 0)) weeks.add(w);
+    }
+    const start = +m[4],
+      end = +(m[5] || m[4]);
+    if (!weeks.size || start < 1 || end > schoolSlots.length || end < start)
+      fail("invalid_data", "课程的周次或节次不完整");
+    return {
+      day: m[3] === "天" ? 7 : "一二三四五六日".indexOf(m[3]) + 1,
+      start,
+      length: end - start + 1,
+      rule: m[1] + "周" + (m[2] ? "(" + m[2] + ")" : ""),
+      weeks: [...weeks].sort((a, b) => a - b),
+    };
+  }
+  try {
+    if (location.origin !== vpn) fail("login_required", "请先登录南阳师范 VPN");
+    let frame, termSelect, activated;
+    for (let i = 0; i < 100; i++) {
+      frame = academicFrame(window);
+      termSelect = frame?.document.querySelector("select[name=xnxq]");
+      if (termSelect?.selectedOptions[0]?.value) break;
+      const termTab = frame?.document.querySelector("#byterm");
+      if (termTab && activated !== termTab) {
+        activated = termTab;
+        termTab.click();
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!termSelect)
+      fail("academic_required", "请从 VPN 打开「教务管理系统」，等待首页加载");
+    const term = termSelect.selectedOptions[0];
+    const parts = term?.value.match(/^(\d{4})-([01])$/);
+    if (!parts) fail("term_unavailable", "教务平台尚未公布学期");
+    const today = zhDate();
+    const startOfTerm = termStart(today);
+    const academicYear = startOfTerm
+      ? Number(startOfTerm.slice(0, 4)) -
+        (Number(startOfTerm.slice(5, 7)) < 8 ? 1 : 0)
+      : null;
+    if (
+      !startOfTerm ||
+      +parts[1] !== academicYear ||
+      +parts[2] !== (Number(startOfTerm.slice(5, 7)) < 8 ? 1 : 0)
+    )
+      fail("term_unavailable", "当前学期缺少对应校历，已保留本机课表");
+    const week = semesterWeek(today);
+    const url = new URL(
+      "../desk/showLessonScheduleInfosV14.action",
+      frame.location.href,
+    );
+    url.searchParams.set("xn", parts[1]);
+    url.searchParams.set("xq", parts[2]);
+    const abort = new AbortController(),
+      timer = setTimeout(() => abort.abort(), 15000);
+    let html;
+    try {
+      const res = await frame.fetch(url.href, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        redirect: "manual",
+        signal: abort.signal,
+      });
+      if (
+        res.status === 401 ||
+        res.status === 403 ||
+        res.type === "opaqueredirect"
+      )
+        fail("login_required", "VPN 或教务登录已过期，请重新登录");
+      if (!res.ok) fail("upstream", "教务平台暂时未返回课表");
+      html = await res.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    if (doc.querySelector("input[type=password]"))
+      fail("login_required", "请重新登录学校 VPN");
+    const heading = doc.querySelector("table tr")?.textContent || "";
+    if (!heading.includes(term.text.trim()) || !heading.includes("教学安排表"))
+      fail("invalid_data", "教务平台返回的页面与所选学期不一致");
+    const courses = new Map();
+    // The timetable repeats a lesson's full detail under every occupied cell.
+    const cells = doc.querySelectorAll(".weeklesson[id^=weekly]");
+    if (cells.length !== doc.querySelectorAll("td.have-content").length)
+      fail("invalid_data", "部分课表单元格缺少排课明细");
+    for (const cell of cells) {
+      const at = cell.id.match(/^weekly0([1-7])_(\d+)$/);
+      if (!at) fail("invalid_data", "课表单元格格式有变化");
+      let record = null;
+      function add() {
+        if (!record) return;
+        if (!record.name || !record.time)
+          fail("invalid_data", "教务排课缺少课程名或时间");
+        const course = {
+          name: record.name,
+          ...(record.code ? {code: record.code} : {}),
+          room: record.room || "",
+          teacher: record.teacher || "",
+          ...parseTime(record.time),
+        };
+        if (
+          course.day !== +at[1] ||
+          +at[2] < course.start ||
+          +at[2] >= course.start + course.length
+        )
+          fail("invalid_data", "上课时间与官方课表位置不一致");
+        const key = JSON.stringify(course);
+        if (!courses.has(key))
+          courses.set(key, { ...course, ruleWeeks: course.weeks });
+      }
+      for (const li of cell.querySelectorAll("li")) {
+        const b = li.querySelector("b");
+        if (!b) continue;
+        const value = b.textContent.trim(),
+          label = li.textContent.split(/[：:]/, 1)[0].trim();
+        if (label === "课程名称") {
+          add();
+          const named = value.normalize("NFKC").match(/^\[([a-z\d]+)\]\s*(.+)$/i);
+          record = named ? {name: named[2], code: named[1]} : {name: value};
+        } else if (record && ["课程代码", "课程编号"].includes(label)) record.code = value;
+        else if (record && label === "上课时间") record.time = value;
+        else if (record && label === "上课地点") record.room = value;
+        else if (record && label === "任课教师") record.teacher = value;
+      }
+      if (!record) fail("invalid_data", "教务课表单元格内缺少课程明细");
+      add();
+    }
+    if (!courses.size)
+      fail("empty_schedule", "教务平台未返回有效排课，已保留本机课表");
+    const lastWeek = Math.max(
+      week,
+      ...Array.from(courses.values(), (c) => Math.max(...c.weeks)),
+    );
+    return {
+      source: "nynu-kingosoft",
+      version: 2,
+      startOfTerm,
+      term: parts[1] + "-" + (+parts[2] + 1),
+      week,
+      slots: schoolSlots,
+      covered: Array.from({ length: lastWeek }, (_, i) => i + 1),
+      importDate: new Date().toISOString(),
+      courses: [...courses.values()].sort(
+        (a, b) => a.day - b.day || a.start - b.start,
+      ),
+    };
+  } catch (e) {
+    return {
+      code: typeof e.code === "string" ? e.code : "upstream",
+      error:
+        typeof e.code === "string"
+          ? e.message
+          : "读取教务平台失败，请检查网络后重试",
+    };
+  }
+})();
