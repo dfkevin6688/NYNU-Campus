@@ -29,23 +29,38 @@
     if(/暂无课程|还没有课程/.test(document.body.innerText)) return {courses:[]};
     return {};
   }
-  if(path.endsWith("/mycourse/stu")){
+  if(path.endsWith("/mycourse/stu") || path.endsWith("/visit/stucoursemiddle")){
     const list = frameAt("/work/list");
     if (list) return {open:list};
-    const menu=document.querySelector('li[dataname=zy] a');
-    if(menu&&!window.__nynuClickedWork){window.__nynuClickedWork=true;menu.click();}
-    return {};
+    // Follow an actual link exposed by the official course page, never a constructed address.
+    const links = [...document.querySelectorAll("a[href]")];
+    const direct = links.map(a => official(a.href)).find(u => u?.pathname.replace(/\/$/, "").endsWith("/work/list"));
+    if (direct) return {open:direct.href};
+    const menu = document.querySelector('li[dataname=zy] a, a[dataname=zy]') ||
+      links.find(a => /^(?:作业|课程作业)$/.test(a.textContent.trim()));
+    if (menu && menu !== window.__nynuClickedWork) {
+      window.__nynuClickedWork = menu;
+      menu.click();
+    }
+    return {waiting:"entry"};
   }
   if(path.endsWith("/work/list")){
     const index=Number(document.querySelector("#page .xl-active")?.textContent.trim()||1);
     if (!Number.isSafeInteger(index) || index < 1) return {error:"学习通作业列表的页码无法识别"};
     if(previousPage && index<=previousPage)return {};
     const rows=[...document.querySelectorAll(".bottomList li[data]")];
-    if(!rows.length && !document.body.innerText.includes("暂无作业")) return {};
+    // The official empty template renders a decorative marker without any “暂无作业” text.
+    const emptyMarker = document.querySelector(".content .main.task-list .has-content > .null-data");
+    const hasVisibleEmpty = document.readyState === "complete" && emptyMarker &&
+      !emptyMarker.hidden && emptyMarker.getClientRects().length > 0;
+    if (!rows.length && !hasVisibleEmpty && !document.body.innerText.includes("暂无作业")) return {waiting:"list"};
     const pending=[];
     for(const row of rows){
-      const status=row.querySelector(".status")?.textContent.trim(), title=row.querySelector(".right-content .overHidden2")?.textContent.trim();
-      if(!status||!title)return {error:"学习通作业列表格式发生变化"};
+      const rawStatus=row.querySelector(".status")?.textContent.trim(), title=row.querySelector(".right-content .overHidden2")?.textContent.trim();
+      if(!rawStatus||!title)return {error:"学习通作业列表格式发生变化"};
+      // The official WebView may localize the same state as "To be Submitted".
+      const keyStatus = rawStatus.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+      const status = keyStatus === "to be submitted" ? "待提交" : keyStatus;
       if(!["未交","未完成","待提交","待重做","打回重做"].includes(status))continue;
       const id=new URL(row.getAttribute("data"),location.href).searchParams.get("workId");
       const time = row.querySelector(".time");

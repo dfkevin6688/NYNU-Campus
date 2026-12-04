@@ -17,6 +17,7 @@ function syncDate(ms) {
   return new Date(ms).toLocaleString("zh-CN", {timeZone: "Asia/Shanghai", hour12: false});
 }
 function syncDuration(ms) {
+  if (ms > 0 && ms < 1000) return "不足 1 秒";
   const seconds = Math.floor(ms / 1000);
   return seconds < 60 ? seconds + " 秒" : Math.floor(seconds / 60) + " 分 " + seconds % 60 + " 秒";
 }

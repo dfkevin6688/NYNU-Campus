@@ -81,6 +81,7 @@ final class CampusNetwork {
                 switch (operation) {
                     case "stats": path = "/v1/stats"; post = true; break;
                     case "feedback": path = "/v1/feedback"; post = true; break;
+                    case "suggestion": path = "/v1/suggestions"; post = true; break;
                     case "rules":
                         if (!body.matches("20\\d{2}-[12]")) throw new IllegalArgumentException();
                         path = "/v1/rules?term=" + body;

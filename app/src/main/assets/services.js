@@ -2,7 +2,7 @@
 
 const network = window.CampusAccount;
 const serviceConfigured = () => !!network?.serviceConfigured?.();
-const versionLabel = () => network?.appVersion?.() || "0.1";
+const versionLabel = () => network?.appVersion?.() || "0.2";
 const requests = new Map();
 let requestId = 0;
 function callService(operation, value = "") {
@@ -40,7 +40,7 @@ function storeStats() {
   try { localStorage.setItem(queueKey, JSON.stringify(statsQueue)); } catch {}
 }
 const telemetryKinds = {
-  open:["app"], module:["home","grid","tasks","profile","grades","exams"],
+  open:["app"], module:["home","grid","tasks","profile","grades","exams","power","library"],
   login_ok:["account","grades","chaoxing","school-cookie","learning-cookie"],
   login_fail:["account","grades","chaoxing","school-cookie","learning-cookie"],
   sync_ok:["account","grades","chaoxing","school-cookie","learning-cookie"],
@@ -114,18 +114,21 @@ function setStatsConsent(enabled) {
   if (firstDialog) $("dialog").close();
   render();
 }
+function promptStatsAfterSchoolLogin() {
+  if (!network || consent !== null || !validSchoolAccount(activeSchoolAccount) || $("dialog").open) return;
+  openSheet("是否共享使用数据？",
+    '<div class="usage-consent-copy"><p>同意后会通过随机安装编号统计启动次数、功能使用次数、应用版本，以及登录和同步是否成功。不统计具体学生人数。</p>' +
+    '<p>不会共享学号、密码、课表、成绩、作业或电量。不同意不影响使用，可在「我的 → 隐私」随时更改。</p></div>',
+    '<button class="tinybtn consent-cancel" data-act="stats-disable" autofocus>不共享</button>' +
+    btn("同意共享", "stats-enable", "tinybtn consent-enable"), false);
+  $("dialog").addEventListener("close", () => {
+    if (consent === null) setStatsConsent(false);
+  }, {once:true});
+}
 function beginOptionalServices() {
   if (!network) return;
   if (consent === true && !statsQueue) setStatsConsent(false);
-  if (consent === null) {
-    openSheet("自愿使用统计",
-      "同意后会使用随机安装标识，统计启动、模块使用、应用版本及登录和同步结果。你可以随时在「我的」关闭。",
-      btn("允许统计", "stats-enable", "tinybtn consent-enable") +
-      '<button class="tinybtn consent-cancel" data-act="stats-disable" autofocus>取消</button>', false);
-    $("dialog").addEventListener("close", () => {
-      if (consent === null) setStatsConsent(false);
-    }, {once:true});
-  } else if (consent) {
+  if (consent === true) {
     trackUsage("open", "app");
     trackUsage("module", tab);
   }
@@ -180,6 +183,87 @@ async function submitFeedback(method) {
     if ($("dialog").open) openSheet("提交失败", esc(error.message),
       btn("重试", method === "考试" ? "feedback-exam" : "feedback-review"));
     proposedCourse = {course:feedback.course,term:feedback.term};
+  }
+}
+
+const suggestionTypes = [
+  ["feature", "新增功能"], ["improvement", "改进建议"], ["issue", "问题反馈"]
+];
+let suggestionDraft = null;
+let suggestionSending = false;
+function showAppSuggestion() {
+  const configured = serviceConfigured();
+  const disabled = suggestionSending ? " disabled" : "";
+  const [category, categoryLabel] = suggestionTypes.find(([value]) => value === suggestionDraft?.category) || suggestionTypes[0];
+  const options = suggestionTypes.map(([value, label]) =>
+    '<button type="button" data-act="app-suggestion-type-' + value + '" aria-pressed="' + (value === category) + '">' +
+    label + '</button>').join("");
+  openSheet("进度反馈", '<div class="app-suggestion">' +
+    '<p>将你填写的内容发送给作者。请勿填写学号、密码等个人信息。</p>' +
+    '<div class="suggestion-picker" data-category="' + category + '">' +
+    '<span id="suggestion-type-label">类型</span>' +
+    '<button class="suggestion-type-toggle" type="button" data-act="app-suggestion-types" aria-expanded="false" ' +
+    'aria-controls="suggestion-options" aria-labelledby="suggestion-type-label suggestion-current-type"' + disabled + '>' +
+    '<span id="suggestion-current-type">' + categoryLabel + '</span>' + icon("arrow") + '</button>' +
+    '<div class="suggestion-type-menu" id="suggestion-options" role="group" aria-labelledby="suggestion-type-label" inert>' +
+    '<div><div class="suggestion-menu-surface">' + options + '</div></div></div></div>' +
+    '<label>内容<textarea name="suggestion-message" rows="5" maxlength="500" placeholder="写下你的想法，最多 500 字"' +
+    disabled + '>' + esc(suggestionDraft?.message || "") + '</textarea></label>' +
+    '<p class="foot" role="status">' + (suggestionSending ? "正在发送…" :
+      configured ? "" : "此安装包尚未配置反馈服务。") + '</p></div>',
+    configured ? '<button type="button" class="tinybtn" data-act="send-app-suggestion"' + disabled + '>' +
+      (suggestionSending ? "正在发送…" : "发送给作者") + '</button>' : "");
+}
+
+function toggleSuggestionTypes(category = "") {
+  const picker = $("sheet").querySelector(".suggestion-picker");
+  if (!picker || suggestionSending || !$("dialog").open) return;
+  const toggle = picker.querySelector(".suggestion-type-toggle");
+  if (category) {
+    const choice = suggestionTypes.find(([value]) => value === category);
+    if (!choice) return;
+    picker.dataset.category = category;
+    $("suggestion-current-type").textContent = choice[1];
+    for (const option of $("suggestion-options").querySelectorAll("button")) {
+      option.setAttribute("aria-pressed", option.dataset.act === "app-suggestion-type-" + category);
+    }
+    toggle.focus({preventScroll:true});
+  }
+  const expanded = !category && toggle.getAttribute("aria-expanded") === "false";
+  toggle.setAttribute("aria-expanded", expanded);
+  $("suggestion-options").inert = !expanded;
+}
+
+async function sendAppSuggestion() {
+  const fields = $("sheet").querySelector(".app-suggestion");
+  if (!fields || !$("dialog").open || suggestionSending || !serviceConfigured()) return;
+  const category = fields.querySelector(".suggestion-picker").dataset.category;
+  const message = fields.querySelector("textarea").value.trim();
+  if (!message || !suggestionTypes.some(([value]) => value === category)) {
+    fields.querySelector('[role="status"]').textContent = "请填写反馈内容。";
+    fields.querySelector("textarea").focus();
+    return;
+  }
+  if (suggestionDraft?.message !== message || suggestionDraft?.category !== category) {
+    suggestionDraft = {id: randomId(), category, message};
+  }
+  suggestionSending = true;
+  showAppSuggestion();
+  try {
+    const response = await callService("suggestion", suggestionDraft);
+    if (response?.accepted !== true) throw new Error("服务器未确认收到反馈");
+    suggestionDraft = null;
+    if ($("dialog").open && $("sheet").querySelector(".app-suggestion")) {
+      openSheet("进度反馈", "已发送给作者。");
+    }
+  } catch {
+    if ($("dialog").open && $("sheet").querySelector(".app-suggestion")) {
+      suggestionSending = false;
+      showAppSuggestion();
+      $("sheet").querySelector('.app-suggestion [role="status"]').textContent = "发送失败，内容已保留，可以重试。";
+    }
+  } finally {
+    suggestionSending = false;
   }
 }
 

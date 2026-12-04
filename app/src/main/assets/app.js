@@ -39,10 +39,13 @@ function readLaunchPage() {
   return "home";
 }
 let launchPage = readLaunchPage();
-let tab = launchPage;
+let tab = location.hash === "#grid" ? "grid" : launchPage;
 let week = semesterWeek(zhDate()) || 1;
 let timer;
 const nativeApp = location.pathname === "/android_asset/index.html";
+const localOrigins = ["http://127.0.0.1:8766", "http://127.0.0.1:8767", "http://127.0.0.1:8768"];
+const desktopOrigin = localOrigins.includes(location.origin) ? location.origin : localOrigins[0];
+const liveWork = nativeApp || location.origin === desktopOrigin;
 let homework = null;
 let homeworkBusy = false;
 let autoSync = readAcademicCache("nynu-auto-sync") !== false;
@@ -69,32 +72,58 @@ try {
     learningConnected = true;
   }
 } catch {}
-window.acceptAssignments = (data, preserveSkipped = false) => {
+window.acceptAssignments = (data, preserveSkipped = false, targetedCourseIds = null) => {
   if (!validAssignments(data))
     throw new Error("作业格式异常，已保留上次同步结果");
   const hasCounts = Number.isSafeInteger(data.scanned) && Number.isSafeInteger(data.total) &&
     data.scanned >= 0 && data.total >= data.scanned;
   const partial = hasCounts && data.scanned < data.total;
   const start = termStart(zhDate());
-  const skipped = new Set(partial && !data.manualSelection && Array.isArray(data.skippedNames) ? data.skippedNames : []);
-  const retained = preserveSkipped && start && homework?.start === start
-    ? homework.items.filter(item => skipped.has(item.course)) : [];
+  const sameTerm = start && homework?.start === start;
+  const checked = new Set(Array.isArray(data.checkedCourseIds)
+    ? data.checkedCourseIds.filter(validLearningId) : []);
+  const targeted = targetedCourseIds !== null;
+  const selected = data.manualSelection ? new Set(savedHomeworkSelection()?.selected || []) : null;
+  const incompleteFull = data.partialFullScan === true;
+  const sweepComplete = !targeted && !incompleteFull && (!selected || [...selected].every(id => checked.has(id)));
+  let retained = [];
+  if (targeted) {
+    if (!sameTerm || !Array.isArray(targetedCourseIds) || !targetedCourseIds.length ||
+        !targetedCourseIds.every(id => validLearningId(id) && checked.has(id)) ||
+        checked.size !== new Set(targetedCourseIds).size ||
+        data.items.some(item => !checked.has(item.courseId)))
+      throw new Error("单门课程结果不完整，已保留上次同步结果");
+    retained = homework.items.filter(item => !checked.has(item.courseId));
+  } else if (preserveSkipped && sameTerm) {
+    if (incompleteFull) {
+      retained = homework.items.filter(item => !checked.has(item.courseId));
+    } else if (data.manualSelection) {
+      retained = homework.items.filter(item => selected.has(item.courseId) && !checked.has(item.courseId));
+    } else if (partial && Array.isArray(data.skippedNames)) {
+      const skipped = new Set(data.skippedNames);
+      retained = homework.items.filter(item => skipped.has(item.course));
+    }
+  }
+  const fresh = data.items.map(({ courseId, course, title, due, deadline, status, section, starts, manuallySelected }) => ({
+    ...(validLearningId(courseId) ? {courseId} : {}),
+    section: typeof section === "string" ? section : "",
+    starts: typeof starts === "string" && /^\d{4}-\d{2}-\d{2}$/.test(starts) ? starts : "",
+    course, title, due,
+    deadline: typeof deadline === "string" ? deadline : "",
+    status,
+    readAt: data.synced,
+    selectionTerm: manuallySelected ? start : null,
+  }));
+  // Rows from older releases lack IDs. Never clear them on an empty targeted read.
+  const legacyKey = item => JSON.stringify([item.course, item.section || "", item.title]);
+  const freshKeys = new Set(fresh.map(legacyKey));
   const snapshot = {
     synced: data.synced,
+    sweepAt: sweepComplete ? data.synced : sameTerm ? (homework.sweepAt ?? homework.synced) : 0,
     start,
-    ...(hasCounts ? {scanned:data.scanned, total:data.total} : {}),
-    items: [...data.items.map(({ course, title, due, deadline, status, section, starts, manuallySelected }) => ({
-      section: typeof section === "string" ? section : "",
-      starts: typeof starts === "string" && /^\d{4}-\d{2}-\d{2}$/.test(starts) ? starts : "",
-      course,
-      title,
-      due,
-      deadline: typeof deadline === "string" ? deadline : "",
-      status,
-      readAt: data.synced,
-      includeUnconfirmed: hasCounts && !partial,
-      selectionTerm: manuallySelected ? start : null,
-    })), ...retained],
+    ...(targeted ? {scanned:homework.scanned, total:homework.total} :
+      hasCounts ? {scanned:data.scanned, total:data.total} : {}),
+    items: [...fresh, ...retained.filter(item => item.courseId || !freshKeys.has(legacyKey(item)))],
   };
   localStorage.setItem("nynu-homework", JSON.stringify(snapshot));
   homework = snapshot;
@@ -133,37 +162,40 @@ function semesterAssignments(items, timetable, today) {
     ? timetable.courses.map(c => courseNameKey(c.name)) : []);
   return items.flatMap(item => {
     const taskTerm = semesterLabel(item.title);
-    if (taskTerm && taskTerm !== term) return [];
+    // An explicit term on the assignment takes precedence over the reused class section.
+    if (taskTerm) return taskTerm === term ? [item] : [];
     if (item.selectionTerm === start) return [item];
     const labels = [item.section, item.course].map(s => semesterLabel(s)).filter(Boolean);
     if (labels.length && labels.some(label => label !== term)) return [];
-    if (labels.length || taskTerm || names.has(courseNameKey(item.course)) ||
+    if (labels.length || names.has(courseNameKey(item.course)) ||
         (item.starts && termStart(item.starts) === start)) return [item];
-    return item.includeUnconfirmed ? [{...item, unconfirmedTerm:true}] : [];
+    return [];
   });
+}
+function homeworkCountdown(value) {
+  const text = typeof value === "string" ? value.normalize("NFKC").trim() : "";
+  const match = text.match(/^剩余\s*(?:(\d{1,4})\s*天)?\s*(?:(\d{1,4})\s*小时)?\s*(?:(\d{1,4})\s*分钟)?$/) ||
+    text.match(/^(?:(\d{1,4})\s*days?\s*)?(?:(\d{1,4})\s*hours?\s*)?(?:(\d{1,4})\s*minutes?\s*)?(?:left|remaining)$/i);
+  if (!match || !match.slice(1).some(Boolean)) return null;
+  const [days, hours, minutes] = match.slice(1).map(n => Number(n || 0));
+  const label = [days && days + " 天", hours && hours + " 小时", minutes && minutes + " 分钟"].filter(Boolean).join(" ");
+  return {minutes: (days * 24 + hours) * 60 + minutes, text: "同步时剩余 " + (label || "0 分钟")};
 }
 function activeTasks() {
   if (!learningConnected || !homework) return [];
   return semesterAssignments(homework.items, personal, zhDate()).map((item, id) => {
-    const m = item.due.match(
-      /^剩余\s*(?:(\d+)天)?\s*(?:(\d+)小时)?\s*(?:(\d+)分钟)?$/,
-    );
-    const hasTime = m && m.slice(1).some(Boolean);
-    const end = dueTimestamp(item) ?? (hasTime
-      ? (item.readAt ?? homework.synced) +
-        ((Number(m[1] || 0) * 24 + Number(m[2] || 0)) * 60 +
-          Number(m[3] || 0)) *
-          60000
+    const countdown = homeworkCountdown(item.due);
+    const end = dueTimestamp(item) ?? (countdown
+      ? (item.readAt ?? homework.synced) + countdown.minutes * 60000
       : null);
     const retained = item.readAt != null && item.readAt !== homework.synced;
     const hot = end !== null && zhDate(new Date(end)) === zhDate();
     return {
       ...item,
       id,
-      due: item.due
-        ? (item.due.startsWith("剩余") ? "同步时" : "") + item.due
-        : "未显示截止时间",
-      tag: item.unconfirmedTerm ? "学期待确认" : retained ? "上次查到" : hot ? "今天截止" : item.status,
+      due: countdown?.text || item.due || "未显示截止时间",
+      endAt: end,
+      tag: retained ? "上次查到" : hot ? "今天截止" : item.status,
       hot,
     };
   });
@@ -172,6 +204,13 @@ function syncHomework(quiet = false, full = false) {
   return openAccount("chaoxing", quiet, full);
 }
 const homeworkSelectionKey = "nynu-learning-course-selection-v1";
+const learningInboxKey = "nynu-learning-inbox-seen-v1";
+let learningSessionEpoch = 0;
+let inboxResult = null;
+function resetLearningInbox() {
+  learningSessionEpoch++;
+  localStorage.removeItem(learningInboxKey);
+}
 const validLearningId = id => typeof id === "string" && /^\d{1,20}:\d{1,20}(?::\d{1,20})?$/.test(id);
 let learningCatalog = [], unreviewedLearning = 0, learningCatalogTerm = null;
 function savedHomeworkSelection() {
@@ -186,14 +225,15 @@ function resetHomeworkSelection() {
   learningCatalogTerm = null;
   unreviewedLearning = 0;
 }
-function homeworkCourseScope(full, catalog) {
+function homeworkCourseScope(full, catalog, inboxCourses = null) {
   const start = termStart(zhDate());
   const pick = savedHomeworkSelection();
   const trusted = start && personal?.version === 2 && personal.schoolLogin &&
     personal.startOfTerm === start && personal.schoolAccount === activeSchoolAccount;
-  const names = !full && trusted ? [...new Set(personal.courses.map(c => c.name))] : [];
-  if (!catalog && !pick && !names.length) return "";
-  return JSON.stringify({start:start || "", names, full, catalog, ...(pick ? {selected:pick.selected} : {})});
+  const names = trusted ? [...new Set(personal.courses.map(c => c.name))] : [];
+  if (!full && !inboxCourses && !catalog && !pick && !names.length) return "";
+  return JSON.stringify({start:start || "", names, full, catalog, ...(pick ? {selected:pick.selected} : {}),
+    ...(inboxCourses ? {inboxCourses} : {})});
 }
 function receiveLearningCatalog(rows) {
   if (!Array.isArray(rows) || rows.length > 512 || !rows.every(r => r &&
@@ -272,15 +312,6 @@ const panel = (name, label, extra = "") =>
   "</h2></div>" +
   extra +
   "</div>";
-function taskRows() {
-  return activeTasks()
-    .map(
-      (t) => `<button class="due-row" data-act="task-${t.id}">
-    <span><small>${esc(t.course)}</small><strong>${esc(t.title)}</strong></span><time class="${t.hot ? "urgent" : ""}">${esc(t.due)}</time>
-  </button>`,
-    )
-    .join("");
-}
 const esc = (s) =>
   String(s).replace(
     /[&<>"']/g,
@@ -431,6 +462,7 @@ window.acceptPortalWeek = (x, schoolLogin = false, stay = false) => {
   personal = x;
   if (schoolLogin && validSchoolAccount(x.schoolAccount)) setSchoolAccount(x.schoolAccount, x.schoolName);
   if (!keepWeek) week = activePersonalWeek();
+  saveWidgets();
   if (stay) {
     render();
     return true;
@@ -464,118 +496,985 @@ function calSheet() {
       "</table>",
   );
 }
-function lessonStatusCard(message) {
-  return '<button class="hero hero-status" data-act="go-grid">' +
-    '<span class="hero-status-icon">' + icon("book") + '</span><h2>' +
-    message + '</h2>' + icon("arrow") + '</button>';
-}
-function hero() {
-  if (!usePersonal) return "";
-  const today = zhDate(), w = activePersonalWeek();
+function todayLessonPlan(today, w, now) {
+  if (!usePersonal) return {available:false, rows:[], message:"还没有课表", action:"go-profile",
+    hint:"在「我的」同步课表后显示"};
+  if (termStart(today) !== personal.startOfTerm || semesterWeek(today) !== w ||
+      (personal.version === 2 && !personal.covered?.includes(w))) {
+    return {available:false, rows:[], message:"今天暂无课表", action:"go-grid"};
+  }
   const day = new Date(today + "T00:00:00Z").getUTCDay() || 7;
-  const minutes = clockMinutes();
-  if (termStart(today) !== personal.startOfTerm || semesterWeek(today) !== w)
-    return lessonStatusCard("今天暂无课表");
-  const matches = listFor(w);
-  let index = -1, nextStart = Infinity;
-  let hasClass = false, inProgress = false, uncertain = false;
-  matches.forEach((c, i) => {
-    if (c[0] !== day) return;
-    hasClass = true;
-    const time = lessonTime(c, w);
-    const start = time.exact && time.start ? asMinutes(time.start) : NaN;
-    const end = time.end ? asMinutes(time.end) : NaN;
-    if (Number.isFinite(end) && minutes >= end) return;
-    if (start > minutes && start < nextStart) {
-      index = i;
-      nextStart = start;
-    } else if (Number.isFinite(start) && Number.isFinite(end) && start <= minutes) {
-      inProgress = true;
-    } else if (!Number.isFinite(start) || !Number.isFinite(end)) {
-      uncertain = true;
-    }
-  });
-  if (index < 0) return lessonStatusCard(
-    !hasClass ? "今天没有安排课程" : inProgress ? "正在上课" :
-    uncertain ? "今天有课程时间待确认" : "今天没课了"
-  );
-  const chosen = matches[index], t = lessonTime(chosen, w);
-  const remaining = nextStart - minutes;
-  const hours = Math.floor(remaining / 60), mins = remaining % 60;
-  const countdown = (hours ? hours + "小时" : "") +
-    (mins ? mins + "分钟" : "") + "后上课";
-  return (
-    '<button class="hero" data-act="detail-' +
-    w +
-    "-" +
-    index +
-    '">' +
-    '<span class="kicker">' +
-    icon("book") +
-    " 下一节课</span><h2>" +
-    esc(chosen[3]) +
-    '</h2><span class="line">' +
-    icon("time") +
-    " " +
-    t.label +
-    '</span><span class="line">' +
-    icon(chosen[4] ? "pin" : "grid") +
-    " " +
-    (esc(chosen[4]) || "第 " + chosen[1] + " 节起") +
-    '</span><span class="pill">' +
-    countdown +
-    "</span></button>"
-  );
+  const rows = listFor(w).map((course,index) => ({course,index}))
+    .filter(({course}) => course[0] === day)
+    .sort((a,b) => a.course[1] - b.course[1] || a.index - b.index)
+    .map(({course,index}) => {
+      const time = lessonTime(course,w);
+      const start = time.exact && time.start ? asMinutes(time.start) : NaN;
+      const end = time.exact && time.end ? asMinutes(time.end) : NaN;
+      const state = !Number.isFinite(start) || !Number.isFinite(end) ? "unknown" :
+        now >= end ? "done" : now >= start ? "current" : "later";
+      const period = course[1] + (course[2] > 1 ? "–" + (course[1] + course[2] - 1) : "") + " 节";
+      return {course,index,time,start,state,period};
+    });
+  const next = rows.filter(row => row.state === "later").reduce((a,row) =>
+    !a || row.start < a.start ? row : a, null);
+  const current = rows.find(row => row.state === "current");
+  const featured = next || current;
+  const message = rows.length === 0 ? "今天没有安排课程" :
+    rows.some(row => row.state === "unknown") ? "今天有课程时间待确认" : "今天没课了";
+  return {available:true,rows,featured,label:next ? "下一节课" : current ? "正在上课" : "",
+    remaining:next ? next.start - now : 0,message,action:"go-grid"};
 }
+
+function todayCoursesCard(plan, w) {
+  const {rows,featured} = plan;
+  const count = plan.available ? '<span class="today-count">' + rows.length + ' 节</span>' : "";
+  const heading = '<div class="today-card-head"><h2>' + icon("book") + ' 今日课程</h2>' +
+    count + btn("课表 " + icon("arrow"), "go-grid") + "</div>";
+  const details = row => esc([row.time.label || row.period, row.course[4]].filter(Boolean).join(" · "));
+  const action = row => "detail-" + w + "-" + row.index;
+  let primary;
+  if (featured) {
+    const hours = Math.floor(plan.remaining / 60), minutes = plan.remaining % 60;
+    const countdown = plan.remaining ? (hours ? hours + "小时" : "") +
+      (minutes ? minutes + "分钟" : "") + "后上课" : "";
+    primary = '<button class="today-lesson-feature" data-act="' + action(featured) +
+      '"><span class="today-feature-top"><span>' + plan.label + '</span>' +
+      (countdown ? '<small>' + countdown + '</small>' : "") +
+      '</span><strong>' + esc(featured.course[3]) + '</strong><span class="today-lesson-meta">' +
+      details(featured) + '</span></button>';
+  } else {
+    primary = '<button class="today-lesson-feature today-lesson-empty" data-act="' + plan.action +
+      '"><strong>' + esc(plan.message) + '</strong>' +
+      (plan.hint ? '<span class="today-lesson-meta">' + esc(plan.hint) + '</span>' : '') + '</button>';
+  }
+  const rest = rows.filter(row => row !== featured);
+  const list = rest.length ? '<div class="today-lesson-list">' + rest.map(row =>
+    '<button class="today-lesson-row" data-act="' + action(row) + '"><span class="today-lesson-slot">' +
+    esc(row.period) + '</span><span class="today-lesson-copy"><strong>' + esc(row.course[3]) +
+    '</strong><small>' + details(row) + '</small></span>' +
+    (row.state === "done" ? '<span class="today-lesson-badge">已上</span>' :
+      row.state === "current" ? '<span class="today-lesson-badge active">上课中</span>' : "") +
+    '</button>').join("") + '</div>' : "";
+  return '<section class="card today-courses" aria-label="今日课程">' + heading + primary + list + '</section>';
+}
+
+// Native contract confirmed by project owner; this checkout still has no native implementation.
+// powerQuery(requestId, mode, paramsJson) returns no value; powerResult(requestId,data,error) is async.
+// areas: {areas:[{id,name}], buildings:[{areaId,buildId,compCode,title}]} in one call.
+// rooms({areaId,buildId,compCode}): {rooms:[{roomId,title,power}]}; do not store list or its power values.
+// read({areaId,buildId,compCode,roomId}): {power,roomName,at}; power is decimal text in 度, at is Unix ms.
+// Failure: data={code,error}; codes are login_required, room_missing, upstream, busy.
+const dormPower = (() => {
+  const roomKey = "nynu-power-room", readingKey = "nynu-power-reading";
+  const field = value => typeof value === "string" || typeof value === "number" ? String(value).trim().slice(0, 160) : "";
+  const validDate = value => typeof value === "number" && value > 0 && Number.isFinite(new Date(value).getTime());
+  const getReading = () => {
+    const result = readAcademicCache(readingKey);
+    return result && /^\d+\.\d{2}$/.test(result.power) && validDate(result.at) ? result : null;
+  };
+  const getRoom = () => {
+    const result = readAcademicCache(roomKey);
+    return result && ["areaId","areaName","buildId","roomId","roomName"].every(key => field(result[key])) ? result : null;
+  };
+  const localStamp = at => {
+    const fields = new Intl.DateTimeFormat("en-GB", {
+      timeZone:"Asia/Shanghai", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+    }).formatToParts(at);
+    const part = name => fields.find(entry => entry.type === name)?.value || "";
+    return part("month") + "-" + part("day") + " " + part("hour") + ":" + part("minute");
+  };
+  const powerSupported = () => nativeApp && typeof window.CampusAccount?.powerQuery === "function";
+  const schoolLinked = () => validSchoolAccount(activeSchoolAccount) && !loginRequired.has("school");
+  const otherBusy = () => !!connection || loggingOut;
+  const error = code => Object.assign(new Error(code), {code});
+  const parse = value => { if (typeof value !== "string") return value; try { return JSON.parse(value); } catch { return null; } };
+  let current = null, serial = 0, generation = 0, wizard = null, code = "", reading = false, issueText = "";
+  const folds = {log: false, top: false};
+  function toggleFold(key) {
+    if (!(key in folds)) return;
+    folds[key] = !folds[key];
+    const button = document.querySelector('[data-act="power-toggle-' + key + '"]');
+    const body = document.getElementById("dorm-fold-" + key);
+    if (!button || !body) return;
+    button.setAttribute("aria-expanded", String(folds[key]));
+    body.classList.toggle("expanded", folds[key]);
+    body.toggleAttribute("inert", !folds[key]);
+    if (folds[key]) body.removeAttribute("aria-hidden");
+    else body.setAttribute("aria-hidden", "true");
+  }
+  function fold(key, iconName, label, tag, body) {
+    const open = folds[key];
+    return '<section class="card dorm-fold">' +
+      '<button type="button" class="dorm-fold-head" data-act="power-toggle-' + key + '"' +
+      ' aria-expanded="' + open + '" aria-controls="dorm-fold-' + key + '">' +
+      '<span class="iconbox">' + icon(iconName) + "</span><strong>" + label + "</strong>" +
+      (tag ? '<span class="dorm-tag">' + tag + "</span>" : "") +
+      '<span class="dorm-chevron">' + icon("arrow") + "</span></button>" +
+      '<div id="dorm-fold-' + key + '" class="dorm-fold-body' + (open ? " expanded" : "") + '"' +
+      (open ? "" : ' inert aria-hidden="true"') + ">" +
+      '<div class="dorm-fold-inner">' + body + "</div></div></section>";
+  }
+  function request(mode, params = {}) {
+    if (!powerSupported()) return Promise.reject(error("upstream"));
+    if (current || otherBusy()) return Promise.reject(error("busy"));
+    return new Promise((resolve, reject) => {
+      issueText = "";
+      const id = "power-" + Date.now() + "-" + ++serial;
+      // 原生侧上限 60 秒，自动登录时放宽到 90 秒；这里必须比它长，
+      // 否则会在原生还在登录时提前放弃，用户看到的是误报失败。
+      const timer = setTimeout(() => {
+        if (current?.id === id) window.powerResult(id, null, {code:"upstream"});
+      }, 95000);
+      current = {id, timer, resolve, reject};
+      try { window.CampusAccount.powerQuery(id, mode, JSON.stringify(params)); }
+      catch { window.powerResult(id, null, {code:"upstream"}); }
+    });
+  }
+  window.powerResult = (id, data, problem) => {
+    if (current?.id !== id) return;
+    const job = current;
+    clearTimeout(job.timer);
+    current = null;
+    const result = parse(data);
+    const issue = parse(problem);
+    const issueCode = result?.code || issue?.code || (typeof problem === "string" ? problem : "");
+    issueText = (typeof problem === "string" && problem ? problem : result?.error ? String(result.error) : "").slice(0, 140);
+    if (problem || result?.error || !result || (issueCode && issueCode !== "ok")) {
+      job.reject(error(["login_required","room_missing","upstream","busy"].includes(issueCode) ? issueCode : "upstream"));
+    } else job.resolve(result);
+  };
+  function clear() {
+    generation++;
+    wizard = null;
+    code = "";
+    reading = false;
+    if (current) {
+      const job = current;
+      clearTimeout(job.timer);
+      current = null;
+      job.reject(error("cancelled"));
+    }
+    try { localStorage.removeItem(readingKey); localStorage.removeItem(roomKey); localStorage.removeItem(historyKey); } catch {}
+  }
+  const historyKey = "nynu-power-history";
+  const DAYMS = 86400000;
+  function getHistory() {
+    const raw = readAcademicCache(historyKey);
+    const rows = Array.isArray(raw?.points) ? raw.points : [];
+    return {points: rows.filter(row => Number.isFinite(row?.t) && Number.isFinite(row?.p)).slice(-2000)};
+  }
+  function saveHistory(points) {
+    try { localStorage.setItem(historyKey, JSON.stringify({v:1, points})); } catch {}
+  }
+  function recordReading(power, at) {
+    const {points} = getHistory();
+    const last = points[points.length - 1];
+    // 一分钟内的重复查询只更新最后一条，避免连点刷出一堆同值记录。
+    if (last && at - last.t < 60000) { last.p = power; last.t = at; }
+    else points.push({t: at, p: power});
+    saveHistory(points.slice(-2000));
+  }
+  // 电量只会因用电下降；一旦上升就是充值，不能计入消耗。
+  function powerStats(points) {
+    let consumed = 0, days = 0, intervals = 0;
+    const tops = [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const dt = (b.t - a.t) / DAYMS;
+      if (!(dt >= 0.25)) continue;
+      if (b.p > a.p + 0.01) { tops.push({t: b.t, delta: b.p - a.p}); continue; }
+      consumed += a.p - b.p;
+      days += dt;
+      intervals++;
+    }
+    const rate = days > 0 ? consumed / days : null;
+    const current = points.length ? points[points.length - 1].p : null;
+    return {current, rate, tops, intervals, days: rate > 0 ? current / rate : null};
+  }
+  function sparkline(points) {
+    const from = Date.now() - 7 * DAYMS;
+    const rows = points.filter(row => row.t >= from);
+    if (rows.length < 2) return "";
+    const values = rows.map(row => row.p);
+    const min = Math.min(...values), span = Math.max(0.1, Math.max(...values) - min);
+    const w = 300, h = 118, pad = 12;
+    const x = i => pad + (w - pad * 2) * (i / (rows.length - 1));
+    const y = value => pad + (h - pad * 2) * (1 - (value - min) / span);
+    const line = rows.map((row, i) => (i ? "L" : "M") + x(i).toFixed(1) + " " + y(row.p).toFixed(1)).join(" ");
+    const lastX = x(rows.length - 1).toFixed(1), lastY = y(rows[rows.length - 1].p).toFixed(1);
+    const area = line + " L" + lastX + " " + (h - pad) + " L" + pad + " " + (h - pad) + " Z";
+    return '<svg class="dorm-spark" viewBox="0 0 ' + w + " " + h + '" role="img" aria-label="近七天电量走势">' +
+      '<path class="dorm-spark-area" d="' + area + '"></path>' +
+      '<path class="dorm-spark-line" d="' + line + '"></path>' +
+      '<circle cx="' + lastX + '" cy="' + lastY + '" r="3.2"></circle></svg>';
+  }
+  function metric(value, label, hint = "") {
+    return '<div class="dorm-metric"><b>' + esc(value) + '</b><span>' + esc(label) +
+      (hint ? '<small>' + esc(hint) + '</small>' : '') + '</span></div>';
+  }
+  function page() {
+    const back = btn("‹ 返回今天", "go-home", "tinybtn academic-back");
+    if (!nativeApp) return back + title("宿舍电量", "此功能仅在安卓应用内可用");
+    const room = getRoom();
+    if (!room) {
+      return back + title("宿舍电量", "还没有设置宿舍") +
+        '<section class="card empty"><p>先选择一次宿舍。之后每次查询都会记录在本机，用来看日均用电和还能用几天。</p>' +
+        btn("选择宿舍", "power-pick") + "</section>";
+    }
+    const {points} = getHistory();
+    const stat = powerStats(points);
+    const latest = points[points.length - 1];
+    const cached = getReading();
+    const current = Number.isFinite(stat.current) ? stat.current : cached ? Number(cached.power) : null;
+    const summary = [room.areaName, room.buildName, room.roomName].filter(Boolean).join(" · ");
+    const empty = points.length < 2 || stat.rate == null;
+
+    const head = '<section class="card dorm-head">' +
+      '<div class="dorm-head-value">' + (current == null ? "—" : current.toFixed(2)) +
+      '<small>度</small></div>' +
+      '<div class="dorm-head-sub">' + (latest ? "最近查询 " + localStamp(latest.t) : "本机还没有查询记录") +
+      "</div></section>";
+
+    const metrics = '<div class="dorm-metrics">' +
+      metric(stat.rate == null ? "—" : stat.rate.toFixed(2), "日均用电", "度 / 天") +
+      metric(stat.days == null ? "—" : stat.days.toFixed(1), "预计可用", "天") +
+      metric(String(points.length), "本机记录", "次") + "</div>";
+
+    const trend = sparkline(points);
+    const trendCard = '<section class="card">' + panel("time", "近七天走势",
+      stat.rate == null ? "" : '<span class="dorm-tag">' + stat.rate.toFixed(2) + " 度/天</span>") +
+      (trend || '<p class="foot">最近七天至少需要两次查询才能画出走势。</p>') + "</section>";
+
+    const rows = points.slice(-12).reverse().map((row, index, list) => {
+      const prev = points[points.indexOf(row) - 1];
+      const delta = prev ? row.p - prev.p : null;
+      const change = delta == null ? "" :
+        delta > 0.01 ? '<span class="dorm-up">+' + delta.toFixed(2) + "</span>" :
+        '<span class="dorm-down">-' + Math.abs(delta).toFixed(2) + "</span>";
+      return '<li><span>' + esc(localStamp(row.t)) + "</span><b>" + row.p.toFixed(2) + " 度</b>" + change + "</li>";
+    }).join("");
+    const historyCard = fold("log", "tasks", "查询记录",
+      points.length ? points.length + " 条" : "",
+      rows ? '<ul class="dorm-log">' + rows + "</ul>" :
+        '<p class="foot">还没有记录。点一次刷新就会记一条。</p>');
+
+    const tops = stat.tops.slice(-5).reverse();
+    const topCard = tops.length ? fold("top", "refresh", "充值记录", tops.length + " 次",
+      '<ul class="dorm-log">' + tops.map(row =>
+        "<li><span>" + esc(localStamp(row.t)) + "</span><b>+" + row.delta.toFixed(2) + " 度</b></li>").join("") +
+      "</ul>") : "";
+
+    const actions = '<div class="dorm-actions">' +
+      btn("刷新电量", "power-read") + btn("更换宿舍", "power-pick") +
+      btn("清除本机记录", "power-clear", "tinybtn") + "</div>";
+
+    return back + title("宿舍电量", empty ? "再多查询几次就能算出日均" : summary) +
+      '<div class="dorm-page">' + head + metrics + trendCard + historyCard + topCard + actions + "</div>";
+  }
+  function card() {
+    if (!nativeApp) return "";
+    const room = getRoom(), last = room && getReading();
+    let main = "—", detail, label = "", action = "", disabled = false;
+    if (!powerSupported()) detail = "此功能需要更新应用";
+    else if (reading) { detail = "正在查询…"; label = "查询中"; disabled = true; }
+    else if (otherBusy() || current || code === "busy") { detail = "正在同步其他数据，请稍后"; label = "刷新"; disabled = true; }
+    else if (!schoolLinked() || code === "login_required") { detail = "需要先登录学校账号"; label = "去登录"; action = "power-login"; }
+    else if (code) {
+      if (last) main = last.power;
+      detail = last ? (issueText || "刷新失败") + "，保留上次电量" :
+        issueText || (code === "room_missing" ? "找不到该房间，请重新选择" : "查询失败，请重试");
+      label = "重试"; action = room ? "power-read" : "power-pick";
+    } else if (!room) {
+      detail = "还没设置宿舍"; label = "选择宿舍"; action = "power-pick";
+    } else {
+      if (last) main = last.power;
+      detail = last ? "" : "尚未查询";
+      label = "刷新"; action = "power-read";
+    }
+    const control = !label ? "" : disabled ? '<button type="button" class="tinybtn" disabled>' + esc(label) + "</button>" : btn(esc(label), action);
+    const open = '<button type="button" class="dorm-power-open" data-act="power-detail">' +
+      '<span class="dorm-power-value">' + esc(main) + (main === "—" ? "" : ' <small>度</small>') + "</span>" +
+      (room ? '<span class="dorm-power-room">' + esc(room.roomName) + "</span>" : "") +
+      (last ? '<span class="dorm-power-detail dorm-power-stamp">同步时间：<time datetime="' +
+        esc(new Date(last.at).toISOString()) + '">' + esc(localStamp(last.at)) + "</time></span>" : "") +
+      (detail ? '<span class="dorm-power-detail" role="status">' + esc(detail) + "</span>" : "") + "</button>";
+    const heading = '<div class="today-card-head"><h2>宿舍电量</h2>' + control + "</div>";
+    const footer = '<div class="today-mini-footer">' + btn("查看全部 " + icon("arrow"), "power-detail") + "</div>";
+    return '<section class="card dorm-power" aria-label="宿舍电量">' + heading + open + footer + "</section>";
+  }
+  async function refresh() {
+    const room = getRoom();
+    if (!room || reading || otherBusy() || current || !powerSupported() || !schoolLinked()) return;
+    const before = generation;
+    reading = true;
+    code = "";
+    render();
+    try {
+      const {areaId, buildId, compCode, roomId} = room;
+      const result = await request("read", {areaId,buildId,compCode,roomId});
+      if (generation !== before) return;
+      const raw = field(result.power);
+      if (!/^\d+(?:\.\d+)?$/.test(raw) || +raw >= 1e9 || !validDate(result.at)) throw error("upstream");
+      if (field(result.roomName) && field(result.roomName) !== room.roomName) {
+        localStorage.setItem(roomKey, JSON.stringify({...room,roomName:field(result.roomName)}));
+      }
+      localStorage.setItem(readingKey, JSON.stringify({power:Number(raw).toFixed(2),at:result.at}));
+      recordReading(Number(Number(raw).toFixed(2)), result.at);
+      return true;
+    } catch (issue) {
+      if (generation === before) setCode(issue.code || "upstream");
+    } finally {
+      if (generation === before) { reading = false; render(); }
+    }
+  }
+  function setCode(next) {
+    code = next;
+    // A native busy response can outlive the JS sync flag. Re-enable manual retry without polling.
+    if (next === "busy") {
+      const before = generation;
+      setTimeout(() => {
+        if (before === generation && code === "busy") { code = ""; render(); }
+      }, 1600);
+    }
+  }
+  const mark = '<div data-dorm-picker>';
+  const alive = state => wizard === state && $("dialog").open && !!$("sheet").querySelector("[data-dorm-picker]");
+  const opts = (rows, type) => rows.map(({title,index}) => btn(esc(title), "power-"+type+"-"+index)).join("");
+  function show(state, heading, body, actions = "") {
+    if (wizard === state) openSheet(heading, mark + body + "</div>", actions);
+  }
+  function campuses(state) {
+    state.step = "area";
+    show(state, "选择校区", '<div class="dorm-options">'+ opts(state.areas,"area") +"</div>");
+  }
+  function buildings(state) {
+    state.step = "build";
+    state.rooms = [];
+    state.floor = null;
+    const rows = state.buildings.filter(row => row.areaId === state.area.id);
+    show(state, "选择楼栋", "<p>"+esc(state.area.title)+"</p>" +
+      (rows.length ? '<div class="dorm-options">'+opts(rows,"build")+"</div>" : "<p>该校区暂无楼栋。</p>"), btn("上一步","power-back-area"));
+  }
+  // Use the room number, not the building prefix; keep nonstandard labels available.
+  function roomFloor(title) {
+    const matched = title.normalize("NFKC").trim().match(/(?:^|[-‐‑‒–—−\s])([1-9])\d{2}(?:\s*[室房])?$/u);
+    return matched ? Number(matched[1]) : null;
+  }
+  function floors(state) {
+    state.step = "floor";
+    state.floor = null;
+    const groups = new Map();
+    for (const room of state.rooms) {
+      const floor = roomFloor(room.title);
+      if (!groups.has(floor)) groups.set(floor, []);
+      groups.get(floor).push(room);
+    }
+    state.floors = [...groups].sort(([a],[b]) => (a ?? Infinity) - (b ?? Infinity))
+      .map(([floor,rooms],index) => {
+        const label = floor === null ? "其他房间" : floor+" 楼";
+        return {index,rooms,label,title:label+" · "+rooms.length+" 间"};
+      });
+    show(state, "选择楼层", "<p>"+esc(state.area.title+" · "+state.build.title)+"</p>" +
+      (state.floors.length ? '<div class="dorm-options">'+opts(state.floors,"floor")+"</div>" : "<p>该楼栋暂无房间。</p>"),
+      btn("上一步","power-back-build"));
+  }
+  function roomRows(state, value = "") {
+    const q = value.trim().normalize("NFKC").toLowerCase();
+    const matches = (state.floor?.rooms || []).filter(row => row.title.normalize("NFKC").toLowerCase().includes(q));
+    if (!matches.length) return "<p>没有匹配的房间。</p>";
+    return '<p>找到 '+matches.length+' 间' + (matches.length > 24 ? "，继续输入房号缩小范围" : "") +
+      '</p><div class="dorm-options">'+opts(matches.slice(0,24),"room")+"</div>";
+  }
+  function roomsOnFloor(state, floor) {
+    state.step = "room";
+    state.floor = floor;
+    show(state, "选择房间", "<p>"+esc(state.area.title+" · "+state.build.title+" · "+floor.label)+'</p><label for="dorm-room-search">按房号搜索</label>'
+      + '<input id="dorm-room-search" class="dorm-search" type="search" placeholder="输入房号，例如 512" inputmode="numeric" autocomplete="off" maxlength="32">'
+      + '<div id="dorm-room-results" aria-live="polite">'+roomRows(state)+"</div>", btn("上一步","power-back-floor"));
+  }
+  async function selectBuilding(state, build) {
+    state.step = "loading-rooms";
+    state.build = build;
+    show(state, "选择楼层", "<p>正在读取房间…</p>");
+    try {
+      const data = await request("rooms", {areaId:state.area.id,buildId:build.id,compCode:build.compCode});
+      if (!alive(state)) return;
+      if (!Array.isArray(data.rooms)) throw error("upstream");
+      state.rooms = data.rooms.slice(0,1500).map((row,index) => ({index,id:field(row?.roomId),title:field(row?.title)}))
+        .filter(row => row.id && row.title);
+      floors(state);
+    } catch (issue) { pickFailed(state, issue.code); }
+  }
+  async function pick() {
+    if (current || otherBusy() || !powerSupported() || !schoolLinked()) return;
+    const state = wizard = {step:"loading-areas"};
+    code = "";
+    show(state, "选择宿舍", "<p>正在读取校区和楼栋…</p>");
+    try {
+      const data = await request("areas");
+      if (!alive(state)) return;
+      if (!Array.isArray(data.areas) || !Array.isArray(data.buildings)) throw error("upstream");
+      state.areas = data.areas.map((row,index) => ({index,id:field(row?.id),title:field(row?.name)}))
+        .filter(row => row.id && row.title);
+      state.buildings = data.buildings.map((row,index) => ({index,id:field(row?.buildId),areaId:field(row?.areaId),
+        compCode:field(row?.compCode),title:field(row?.title)})).filter(row => row.id && row.areaId && row.title);
+      if (!state.areas.length) throw error("upstream");
+      campuses(state);
+    } catch (issue) { pickFailed(state,issue.code); }
+  }
+  function pickFailed(state, issue) {
+    if (!alive(state)) return;
+    wizard = null;
+    closeSheet();
+    setCode(issue || "upstream");
+    render();
+  }
+  function action(action) {
+    if (action === "power-detail") { got("power"); return; }
+    if (action === "power-toggle-log") { toggleFold("log"); return; }
+    if (action === "power-toggle-top") { toggleFold("top"); return; }
+    if (action === "power-clear") {
+      openSheet("清除查询记录", "只删除本机保存的查询历史，不影响电费余额和宿舍设置。",
+        btn("确认清除", "power-clear-confirm"));
+      return;
+    }
+    if (action === "power-clear-confirm") {
+      try { localStorage.removeItem(historyKey); } catch {}
+      closeSheet();
+      notice("已清除本机记录");
+      render();
+      return;
+    }
+    if (action === "power-pick") { void pick(); return; }
+    if (action === "power-read") { void refresh(); return; }
+    if (action === "power-login") {
+      if (otherBusy()) return;
+      got("profile");
+      if (code === "login_required") loginRequired.add("school");
+      void openAccount("account");
+      return;
+    }
+    const state = wizard;
+    if (!state || !alive(state) || current) return;
+    if (action === "power-back-area") { campuses(state); return; }
+    if (action === "power-back-build") { buildings(state); return; }
+    if (action === "power-back-floor") { floors(state); return; }
+    const match = action.match(/^power-(area|build|floor|room)-(\d+)$/);
+    if (!match || state.step !== match[1]) return;
+    const index = +match[2];
+    if (state.step === "area") {
+      const area = state.areas.find(row => row.index === index);
+      if (area) { state.area = area; buildings(state); }
+    } else if (state.step === "build") {
+      const build = state.buildings.find(row => row.index === index && row.areaId === state.area.id);
+      if (build) void selectBuilding(state,build);
+    } else if (state.step === "floor") {
+      const floor = state.floors.find(row => row.index === index);
+      if (floor) roomsOnFloor(state,floor);
+    } else {
+      const room = state.floor?.rooms.find(row => row.index === index);
+      if (!room || !schoolLinked()) return;
+      try {
+        localStorage.removeItem(readingKey);
+        localStorage.setItem(roomKey, JSON.stringify({areaId:state.area.id,areaName:state.area.title,buildId:state.build.id,
+          buildName:state.build.title,compCode:state.build.compCode,roomId:room.id,roomName:room.title,savedAt:Date.now()}));
+      } catch { notice("无法保存宿舍，请重试"); return; }
+      wizard = null;
+      closeSheet();
+      void refresh();
+    }
+  }
+  function search(input) {
+    if (!wizard || wizard.step !== "room" || !alive(wizard)) return;
+    const result = $("dorm-room-results");
+    if (result) result.innerHTML = roomRows(wizard,input.value);
+  }
+  return {card, page, action, search, clear, refresh, hasRoom:() => !!getRoom(), canRefresh:() => !!getRoom() && powerSupported() && schoolLinked(), closePicker:() => { wizard = null; },
+    connected:() => { if (code === "login_required") code = ""; }};
+})();
+
+function todayHomeworkCard(all) {
+  const linked = learningConnected && !!homework;
+  const heading = '<div class="today-card-head"><h2>学习通待办</h2>' +
+    (linked ? '<span class="today-count">' + all.length + '</span>' : '') + '</div>';
+  const nearest = [...all].sort((a,b) => Number(b.hot) - Number(a.hot) ||
+    (a.endAt ?? Infinity) - (b.endAt ?? Infinity)).slice(0,2);
+  const body = !linked ? '<p class="today-mini-empty">登录后查看作业</p>' :
+    nearest.length ? '<div class="today-mini-tasks">' + nearest.map(t =>
+      '<button class="today-mini-task" data-act="task-' + t.id + '"><strong>' + esc(t.title) +
+      '</strong><small class="' + (t.hot ? 'urgent' : '') + '">' + esc(t.hot ? "今天截止" : t.due) +
+      '</small></button>').join("") + '</div>' : '<p class="today-mini-empty">暂无待办</p>';
+  const footer = !learningConnected ? btn("登录学习通", "sync") : btn("查看全部 " + icon("arrow"), "go-tasks");
+  return '<section class="card today-homework" aria-label="学习通待办">' + heading + body +
+    '<div class="today-mini-footer">' + footer + '</div></section>';
+}
+const library = (() => {
+  const sorts = [["relevance", "相关度"], ["publishYear", "出版年"], ["title", "题名"]];
+  const state = {q: "", page: 1, rows: 10, location: null, years: 0, sort: "relevance",
+    items: [], total: 0, loading: false, error: "", done: false};
+  let serial = 0, locations = null, revision = 0, next = null, fetching = false, moreError = false, frame = 0;
+  const pending = new Map();
+  let warmImages = [];
+  const supported = () => nativeApp && typeof window.CampusAccount?.libraryCall === "function";
+  const sortLabel = () => (sorts.find(([id]) => id === state.sort) || sorts[0])[1];
+
+  window.libraryResult = (id, data, error) => {
+    const job = pending.get(id);
+    if (!job) return;
+    pending.delete(id); clearTimeout(job.timer);
+    if (error || !data) job.reject(new Error(error || "查询失败"));
+    else job.resolve(data);
+  };
+  function call(op, params) {
+    if (!supported()) return Promise.reject(new Error("需要更新应用"));
+    return new Promise((resolve, reject) => {
+      const id = "lib-" + Date.now() + "-" + (++serial);
+      const timer = setTimeout(() => window.libraryResult(id, null, "请求超时，请重试"), 20000);
+      pending.set(id, {resolve, reject, timer});
+      try { window.CampusAccount.libraryCall(id, op, JSON.stringify(params)); }
+      catch { window.libraryResult(id, null, "查询失败"); }
+    });
+  }
+
+  function requestBody(page) {
+    const year = Number(zhDate().slice(0, 4));
+    return {
+      docCode: [null], litCode: [], searchFieldContent: state.q, searchField: "keyWord", matchMode: "2",
+      resourceType: [], subject: [], discode1: [], publisher: [],
+      locationId: state.location ? [state.location.code] : [],
+      collectionName: [], author: [], langCode: [], countryCode: [],
+      publishBegin: state.years ? year - state.years : null, publishEnd: null,
+      coreInclude: [], ddType: [], verifyStatus: [], group: [],
+      sortField: state.sort, sortClause: null, page, rows: state.rows, onlyOnShelf: null,
+      campusId: [], curLocationId: [], eCollectionIds: [], kindNo: [], libCode: [],
+      neweCollectionIds: [], searchItems: null, newCoreInclude: [], customSub: [], customSub0: [], indexSearch: 1,
+    };
+  }
+
+  // 封面是另一支批量接口，失败就不显示，不影响检索结果。
+  async function loadCovers(list) {
+    const need = list.filter(item => item && !item.coverTried);
+    if (!need.length) return;
+    need.forEach(item => { item.coverTried = true; });
+    try {
+      const reply = await call("covers", {items: need.map(item =>
+        ({title: item.title, isbn: item.isbn, recordId: item.recordId}))});
+      const map = reply.data || {};
+      for (const item of need) {
+        const hit = map[String(item.recordId)];
+        if (hit && hit.duxiuImageUrl) item.image = String(hit.duxiuImageUrl);
+      }
+    } catch (e) { /* 没有封面也能用 */ }
+  }
+
+  function readPage(reply) {
+    const data = reply.data || {};
+    return {list: Array.isArray(data.searchResult) ? data.searchResult : [], total: Number(data.numFound) || 0};
+  }
+  function isEnd(list) {
+    return list.length < state.rows || (state.total > 0 && state.items.length >= state.total);
+  }
+  async function search() {
+    const q = ($("lib-q")?.value ?? state.q).trim();
+    if (!q) { notice("请输入书名、作者或 ISBN"); return; }
+    const token = ++revision;
+    next = null; fetching = moreError = false; warmImages = [];
+    Object.assign(state, {q, page: 1, items: [], done: false, total: 0, loading: true, error: ""});
+    if (tab === "library") render();
+    try {
+      const page = readPage(await call("search", requestBody(1)));
+      if (token !== revision) return;
+      state.total = page.total; state.items = page.list; state.done = isEnd(page.list);
+      state.loading = false;
+      if (tab === "library") render();
+      void prepareCovers(page.list, 0, token);
+      queueMore();
+    } catch (e) {
+      if (token !== revision) return;
+      state.error = e.message || "查询失败"; state.loading = false;
+      if (tab === "library") render();
+    }
+  }
+
+  async function prepareCovers(list, first, token) {
+    await loadCovers(list);
+    if (revision !== token || tab !== "library") return;
+    if (first >= state.items.length) {
+      if (next?.list !== list) return;
+      warmImages = list.slice(0, 4).filter(item => item.image).map(item => {
+        const image = new Image(); image.decoding = "async"; image.src = item.image; return image;
+      });
+      return;
+    }
+    list.forEach((item, index) => {
+      if (state.items[first + index] !== item || !item.image) return;
+      const row = document.querySelector("[data-act=\"lib-open-" + (first + index) + "\"] .lib-cover-empty");
+      if (row) row.outerHTML = coverMarkup(item);
+    });
+  }
+
+  function bookDetails(item) {
+    const callNo = Array.isArray(item.callNo) ? item.callNo[0] : item.callNo;
+    const rows = [];
+    if (item.author) rows.push(["作者", item.author]);
+    if (item.publisher) rows.push(["出版", [item.publisher, item.publishYear].filter(Boolean).join(" · ")]);
+    if (item.isbn) rows.push(["ISBN", Array.isArray(item.isbns) && item.isbns.length ? item.isbns.join(" / ") : item.isbn]);
+    if (callNo) rows.push(["索书号", callNo]);
+    if (Array.isArray(item.chiClassNo) && item.chiClassNo.length) rows.push(["中图分类", item.chiClassNo.join("、")]);
+    if (item.subjectWord) rows.push(["主题", item.subjectWord]);
+    if (item.price) rows.push(["定价", item.price + " 元"]);
+    if (item.pagesNum || item.bookPage) rows.push(["页数", item.pagesNum || item.bookPage]);
+    const list = rows.map(([key, value]) =>
+      "<dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd>").join("");
+    return '<div class="lib-sheet-head">' +
+      (item.image ? '<img class="lib-sheet-cover" src="' + esc(item.image) + '" alt="">' : "") +
+      "<div>" + (list ? '<dl class="lib-detail">' + list + "</dl>" : "") + "</div></div>" +
+      (item.adstract ? '<p class="lib-abstract">' + esc(item.adstract) + "</p>" : "");
+  }
+
+  async function openItems(index) {
+    const item = state.items[index];
+    if (!item) return;
+    const heading = esc(item.title || "馆藏");
+    const details = bookDetails(item);
+    openSheet(heading, details + '<p class="foot">正在读取馆藏…</p>');
+    try {
+      const reply = await call("items",
+        {page: 1, rows: 50, entrance: null, recordId: String(item.recordId), isUnify: true});
+      const data = reply.data || {};
+      const rows = Array.isArray(data.list) ? data.list : [];
+      const list = rows.map(row => '<li><span>' + esc(row.locationName || row.curLocationName || "馆藏地") +
+        "</span><b>" + esc(Array.isArray(row.callNo) ? row.callNo[0] : row.callNo || "") + "</b><em class=\"" +
+        (/在架|可借|外借/.test(row.processType || "") ? "lib-ok" : "lib-out") + "\">" +
+        esc(row.processType || "") + "</em></li>").join("");
+      openSheet(heading, details +
+        (list ? '<h3 class="lib-sub">馆藏信息</h3><ul class="lib-holdings">' + list + "</ul>" :
+          '<p class="foot">没有查到纸本馆藏。</p>') +
+        '<p class="foot">共 ' + (Number(data.totalCount) || rows.length) + " 册</p>");
+    } catch (e) {
+      openSheet(heading, details + '<p class="foot">' + esc(e.message || "读取失败") + "</p>");
+    }
+  }
+
+  function coverMarkup(item) {
+    return item.image
+        ? '<img class="lib-cover" src="' + esc(item.image) + '" alt="" loading="lazy" decoding="async" onerror="this.remove()">'
+        : '<span class="lib-cover lib-cover-empty" aria-hidden="true"></span>';
+  }
+
+  function resultRow(item, index) {
+      const callNo = Array.isArray(item.callNo) ? item.callNo[0] : item.callNo;
+      const total = Number(item.physicalCount) || 0;
+      const shelf = item.onShelfCountI == null ? null : Number(item.onShelfCountI);
+      const cover = coverMarkup(item);
+      return '<li><button type="button" class="lib-item" data-act="lib-open-' + index + '">' +
+        '<span class="lib-body">' +
+        "<strong>" + esc(item.title || "未命名") + "</strong>" +
+        '<span class="lib-meta">' + esc([item.author, item.publisher, item.publishYear].filter(Boolean).join(" · ")) + "</span>" +
+        (callNo ? '<span class="lib-meta lib-callno">索书号 ' + esc(callNo) + "</span>" : "") +
+        '<span class="lib-stock"><span class="lib-stock-pill">馆藏 <b>' + total + '</b> 本</span>' +
+        '<span class="lib-stock-pill' + (shelf > 0 ? " lib-stock-available" : "") +
+        '">可借 <b>' + (Number.isFinite(shelf) ? shelf : "—") + '</b>' +
+        (Number.isFinite(shelf) ? " 本" : "") + "</span></span>" +
+        "</span>" + cover + "</button></li>";
+  }
+
+  function page() {
+    const back = btn("‹ 返回今天", "go-home", "tinybtn academic-back");
+    if (!nativeApp) return back + title("图书馆", "此功能仅在安卓应用内可用");
+    if (!supported()) return back + title("图书馆", "需要更新应用");
+    const rows = state.items.map(resultRow).join("");
+    let body;
+    if (state.loading && !state.items.length) body = '<div class="card empty">正在检索…</div>';
+    else if (state.error) body = '<div class="card empty" role="alert">' + esc(state.error) + "</div>";
+    else if (!state.q) body = '<div class="card empty">输入书名、作者或 ISBN，就能查到馆藏册数和摆放位置。</div>';
+    else if (!state.items.length) body = '<div class="card empty">没有找到相关图书。</div>';
+    else body = '<ul class="lib-results">' + rows + '</ul><p id="lib-more" class="foot" role="status">' + moreText() + "</p>";
+    return '<div class="lib-page-actions">' + back + btn("我的图书馆", "go-library-personal") + "</div>" +
+      title("图书馆", state.total ? "共 " + state.total + " 条" : "馆藏检索") +
+      '<form class="lib-search" data-lib-search>' +
+      '<input id="lib-q" type="search" placeholder="书名 / 作者 / ISBN" value="' + esc(state.q) + '" autocomplete="off">' +
+      '<button type="submit" class="tinybtn">检索</button></form>' +
+      '<div class="filters lib-filters">' +
+      '<button aria-pressed="' + !!state.location + '" data-act="lib-location">' +
+      (state.location ? esc(state.location.name) : "馆藏地：全部") + "</button>" +
+      '<button aria-pressed="' + (state.years > 0) + '" data-act="lib-year">' +
+      (state.years ? "近 " + state.years + " 年" : "出版年：全部") + "</button>" +
+      '<button aria-pressed="false" data-act="lib-sort">排序：' + esc(sortLabel()) + "</button>" +
+      "</div>" + body;
+  }
+
+  async function showLocations() {
+    if (!locations) {
+      openSheet("选择馆藏地", '<p class="foot">正在读取馆藏地…</p>');
+      try {
+        const reply = await call("dict", {});
+        const rows = Array.isArray(reply.locations) ? reply.locations : [];
+        locations = rows.map(row => ({code: String(row.code), name: String(row.name)}))
+          .filter(row => row.code && row.name);
+      } catch (e) {
+        openSheet("选择馆藏地", '<p class="foot">' + esc(e.message || "读取失败") + "</p>");
+        return;
+      }
+    }
+    const rows = locations.map((row, index) =>
+      '<button class="setting-row" data-act="lib-loc-' + index + '">' +
+      '<span class="profile-row-text"><strong>' + esc(row.name) + "</strong></span></button>").join("");
+    openSheet("选择馆藏地", '<div class="lib-loc-list">' +
+      '<button class="setting-row" data-act="lib-loc-none">' +
+      '<span class="profile-row-text"><strong>全部馆藏地</strong></span></button>' + rows + "</div>");
+  }
+
+  function action(name) {
+    if (name === "lib-retry-more") { moreError = false; updateMore(); queueMore(); return; }
+    if (name === "lib-location") { void showLocations(); return; }
+    if (name === "lib-loc-none") {
+      state.location = null;
+      closeSheet();
+      render();
+      if (state.q) void search();
+      return;
+    }
+    const picked = name.match(/^lib-loc-(\d+)$/);
+    if (picked && locations) {
+      const row = locations[Number(picked[1])];
+      if (!row) return;
+      state.location = row;
+      closeSheet();
+      render();
+      if (state.q) void search();
+      return;
+    }
+    if (name === "lib-year") {
+      state.years = state.years === 0 ? 5 : state.years === 5 ? 10 : 0;
+      if (state.q) void search(); else render();
+      return;
+    }
+    if (name === "lib-sort") {
+      const index = sorts.findIndex(([id]) => id === state.sort);
+      state.sort = sorts[(index + 1) % sorts.length][0];
+      if (state.q) void search(); else render();
+      return;
+    }
+    const match = name.match(/^lib-open-(\d+)$/);
+    if (match) void openItems(Number(match[1]));
+  }
+
+  function moreText() {
+    if (state.done) return "已全部显示";
+    if (moreError) return "下一页加载失败 " + btn("重试", "lib-retry-more");
+    return fetching && !next ? "正在准备更多结果…" : "上滑看更多";
+  }
+  function updateMore() {
+    const footer = $("lib-more");
+    if (footer) footer.innerHTML = moreText();
+  }
+  function queueMore() {
+    if (tab !== "library" || frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; maybeLoadMore(); });
+  }
+  function appendNext(listNode) {
+    const page = next, first = state.items.length;
+    next = null; warmImages = []; state.page = page.number;
+    state.items.push(...page.list); state.done = isEnd(page.list);
+    listNode.insertAdjacentHTML("beforeend", page.list.map((item, i) => resultRow(item, first + i)).join(""));
+    updateMore(); queueMore();
+  }
+  async function prefetch() {
+    const token = revision, number = state.page + 1, first = state.items.length;
+    fetching = true; updateMore();
+    try {
+      const page = readPage(await call("search", requestBody(number)));
+      if (token !== revision) return;
+      next = {number, list: page.list};
+      void prepareCovers(page.list, first, token);
+    } catch {
+      if (token === revision) moreError = true;
+    } finally {
+      if (token === revision) { fetching = false; updateMore(); queueMore(); }
+    }
+  }
+  function maybeLoadMore() {
+    if (tab !== "library" || state.loading || state.done || !state.items.length || state.error || moreError) return;
+    const list = document.querySelector(".lib-results");
+    if (!list) return;
+    const distance = list.getBoundingClientRect().bottom - window.innerHeight;
+    if (next && distance <= window.innerHeight * .75) appendNext(list);
+    else if (!next && !fetching && distance <= window.innerHeight * 2) void prefetch();
+  }
+  window.addEventListener("scroll", queueMore, {passive:true});
+  window.addEventListener("resize", queueMore);
+
+  return {page, action, search, queueMore};
+})();
+
+const libraryPersonal = (() => {
+  let result = null, active = null, serial = 0, message = "";
+  let renewJob = null, preview = null;
+  const selected = new Set(), outcomes = new Map();
+  const renewSupported = () => nativeApp && typeof window.CampusAccount?.libraryPersonalRenew === "function";
+  const loanId = row => typeof row?.id === "string" && row.id && row.id.length <= 128 ? row.id : "";
+  const eligible = row => renewSupported() && row?.renewable === true && loanId(row) && !outcomes.has(loanId(row));
+  const available = () => (result?.value.current || []).filter(eligible);
+  const rowText = value => esc(typeof value === "string" ? value : "");
+  const supported = () => nativeApp && typeof window.CampusAccount?.libraryPersonalSync === "function";
+  const clear = () => { if (active) clearTimeout(active.timer); active = null; result = null; message = ""; preview = null; selected.clear(); };
+
+  // Future native contract: one read-only snapshot per explicit request; no account credentials cross this bridge.
+  // Current loans: { id, renewable, title, dueDate }; only explicit renewable=true enables controls.
+  // Native renew returns { results: [{ id, status, dueDate }] }; status is confirmed, failed, or unknown.
+  // Only confirmed means the official service verified success, never a mere HTTP success.
+  window.libraryPersonalResult = (id, value, error) => {
+    if (!active || active.id !== id || tab !== "libraryPersonal") return;
+    clearTimeout(active.timer); active = null;
+    if (error === "cancelled") message = "";
+    else if (typeof error === "string") message = error;
+    else if (error || !value || typeof value.profile !== "object" || !value.profile ||
+        !Array.isArray(value.current) || !Array.isArray(value.history)) message = "同步未完成，请稍后重试。";
+    else { result = { value, at: Date.now() }; message = ""; selected.clear(); preview = null; outcomes.clear(); }
+    render();
+  };
+  function sync() {
+    if (tab !== "libraryPersonal" || !supported() || active || renewJob) return;
+    const id = "library-personal-" + Date.now() + "-" + (++serial);
+    const timer = setTimeout(() => window.libraryPersonalResult(id, null, true), 180000);
+    active = { id, timer }; message = ""; render();
+    try { window.CampusAccount.libraryPersonalSync(id); }
+    catch { window.libraryPersonalResult(id, null, true); }
+  }
+  function toggle(index) {
+    if (active || renewJob) return;
+    const row = result?.value.current[index];
+    if (!eligible(row)) return;
+    const id = loanId(row);
+    if (selected.has(id)) selected.delete(id); else selected.add(id);
+    render();
+  }
+  function toggleAll() {
+    if (active || renewJob) return;
+    const rows = available();
+    if (rows.length && rows.every(row => selected.has(loanId(row)))) selected.clear();
+    else rows.forEach(row => selected.add(loanId(row)));
+    render();
+  }
+  function previewRenew() {
+    if (active || renewJob) return;
+    const rows = available().filter(row => selected.has(loanId(row)));
+    const ids = [...new Set(rows.map(loanId))];
+    if (!ids.length) return;
+    preview = {ids, snapshot: result};
+    openSheet("确认续借", '<p>向学校提交以下 ' + ids.length + ' 本图书的续借申请：</p><ul class="lib-personal-list">' +
+      rows.map(row => "<li><strong>" + (rowText(row.title) || "未命名") + "</strong><small>当前到期：" +
+        (rowText(row.dueDate) || "未提供") + "</small></li>").join("") + "</ul>",
+      btn("确认续借", "confirm-library-renew", "tinybtn"));
+  }
+  function confirmRenew() {
+    const draft = preview; preview = null;
+    if (!draft || draft.snapshot !== result || tab !== "libraryPersonal" || !$("dialog")?.open || active || renewJob || !renewSupported()) return;
+    const allowed = new Set(available().map(loanId));
+    if (draft.ids.some(id => !allowed.has(id))) return;
+    const id = "library-renew-" + Date.now() + "-" + (++serial);
+    renewJob = {id, ids: draft.ids, snapshot: result, timer: setTimeout(() => window.libraryPersonalRenewResult(id, null), 60000)};
+    closeSheet(); render();
+    try { window.CampusAccount.libraryPersonalRenew(id, JSON.stringify(draft.ids)); }
+    catch { window.libraryPersonalRenewResult(id, null); }
+  }
+  window.libraryPersonalRenewResult = (id, value) => {
+    if (renewJob?.id !== id) return;
+    const job = renewJob; renewJob = null; clearTimeout(job.timer);
+    if (tab !== "libraryPersonal" || job.snapshot !== result) {
+      if (tab === "libraryPersonal") render();
+      return;
+    }
+    const rows = Array.isArray(value?.results) ? value.results : [];
+    for (const loan of job.ids) {
+      const matches = rows.filter(row => row?.id === loan);
+      const one = matches.length === 1 ? matches[0] : null;
+      const status = one?.status === "confirmed" || one?.status === "failed" ? one.status : "unknown";
+      outcomes.set(loan, {status, dueDate:status === "confirmed" && typeof one?.dueDate === "string" ? one.dueDate : ""});
+    }
+    selected.clear(); render();
+  };
+  function currentLoans(rows) {
+    if (!rows.length) return '<p class="foot">暂无在借图书</p>';
+    const canSelect = available();
+    const allSelected = canSelect.length && canSelect.every(row => selected.has(loanId(row)));
+    const blocked = !!(active || renewJob);
+    const controls = !renewSupported() ? '<p class="foot">续借服务尚未接通。</p>' :
+      '<div class="lib-renew-actions"><button type="button" class="tinybtn" data-act="toggle-library-renew-all"' +
+      (blocked || !canSelect.length ? " disabled" : "") + ">" + (allSelected ? "取消全选" : "全选可续借") + "</button>" +
+      '<button type="button" class="tinybtn" data-act="preview-library-renew"' + (blocked || !selected.size ? " disabled" : "") +
+      ">" + (renewJob ? "正在确认…" : "续借所选（" + selected.size + "）") + "</button></div>";
+    return controls + '<ul class="lib-personal-list">' + rows.map((row, i) => {
+      const id = loanId(row), outcome = outcomes.get(id);
+      const label = outcome?.status === "confirmed" ? (outcome.dueDate ? "续借成功" : "续借成功，新日期请手动同步") :
+        outcome?.status === "failed" ? "续借失败，请手动同步后查看" :
+        outcome ? "尚未确认，请先手动同步，不要重复提交" : "";
+      const copy = '<span class="lib-renew-copy"><strong>' + (rowText(row?.title) || "未命名") + "</strong><small>" +
+        (outcome?.status === "confirmed" && outcome.dueDate ? "新到期：" : "到期：") +
+        (rowText(outcome?.dueDate || row?.dueDate) || "未提供") + "</small>" +
+        (label ? '<small role="status">' + label + "</small>" : "") + "</span>";
+      return "<li>" + (eligible(row) ? '<button type="button" class="lib-renew-row" data-act="pick-library-renew-' + i +
+        '" aria-pressed="' + selected.has(id) + '"' + (blocked ? " disabled" : "") + ">" + copy +
+        '<span class="lib-renew-mark" aria-hidden="true">' + (selected.has(id) ? "已选" : "选择") + "</span></button>" : copy) + "</li>";
+    }).join("") + "</ul>";
+  }
+  function page() {
+    const info = active ? "正在同步…" : message || (!supported() ? "还不能同步个人数据，请先验证学校登录是否能安全返回图书馆。" :
+      result ? "上次同步：" + new Date(result.at).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai", hour12:false}) :
+      "还未同步。只有点「手动同步」才会读取个人数据。");
+    const books = (rows, detailKey, label) => rows.length ? '<ul class="lib-personal-list">' + rows.map(row =>
+      "<li><strong>" + (rowText(row?.title) || "未命名") + "</strong><small>" + label + rowText(row?.[detailKey]) + "</small></li>"
+    ).join("") + "</ul>" : '<p class="foot">暂无记录</p>';
+    const value = result?.value;
+    return btn("‹ 返回图书检索", "go-library", "tinybtn academic-back") + title("我的图书馆", "个人服务 · 仅手动同步") +
+      '<section class="card lib-personal-card"><div class="panelhead"><h2>个人信息</h2>' +
+      '<button type="button" class="tinybtn" data-act="sync-library-personal"' + (!supported() || active || renewJob ? " disabled" : "") +
+      ">" + (active ? "同步中" : "手动同步") + '</button></div><p class="foot" role="status">' + esc(info) + "</p>" +
+      (!supported() && nativeApp && typeof window.CampusAccount?.verifyLibraryLogin === "function" ?
+        btn("验证学校登录", "verify-library-login") : "") +
+      (supported() && nativeApp && typeof window.CampusAccount?.verifyLibraryLogin === "function" ?
+        btn("登录图书馆", "verify-library-login", "tinybtn") : "") +
+      (value ? "<p>" + rowText(value.profile.status) + "</p>" +
+        (value.currentTotal > value.current.length || value.historyTotal > value.history.length ?
+          '<p class="foot">每类显示最近同步的前 20 条记录。</p>' : "") : "") + "</section>" +
+      (value ? '<section class="card lib-personal-card"><h2>当前在借</h2>' + currentLoans(value.current) + "</section>" +
+        '<section class="card lib-personal-card"><h2>借阅历史</h2>' + books(value.history,"returnedDate","归还：") + "</section>" : "");
+  }
+  return { page, sync, clear, toggle, toggleAll, previewRenew, confirmRenew };
+})();
+
+function libraryEntry() {
+  if (!nativeApp || typeof window.CampusAccount?.libraryCall !== "function") return "";
+  return '<section class="card lib-entry" aria-label="图书馆"><div class="lib-entry-copy">' +
+    panel("book", "图书馆", "") +
+    '<p class="lib-meta">查馆藏 · 有几本 · 在哪</p></div>' +
+    btn("检索图书", "go-library") + "</section>";
+}
+
 function home() {
   const today = zhDate();
-  const day = new Date(today + "T00:00:00Z").getUTCDay() || 7;
   const w = usePersonal ? activePersonalWeek() : 0;
-  const current = usePersonal && semesterWeek(today) === w && termStart(today) === personal.startOfTerm;
-  const lessonCount = current
-    ? new Set(
-        listFor(w)
-          .filter((c) => c[0] === day)
-          .map((c) => c[1]),
-      ).size
-    : "—";
-  const due = activeTasks().filter((t) => t.hot).length;
-  const hours = Math.floor(clockMinutes() / 60);
-  const greeting =
-    hours < 11
-      ? "早上好"
-      : hours < 14
-        ? "中午好"
-        : hours < 18
-          ? "下午好"
-          : "晚上好";
+  const minutes = clockMinutes();
+  const plan = todayLessonPlan(today,w,minutes);
+  const tasks = activeTasks();
+  const due = tasks.filter(t => t.hot).length;
+  const hours = Math.floor(minutes / 60);
+  const greeting = hours < 11 ? "早上好" : hours < 14 ? "中午好" : hours < 18 ? "下午好" : "晚上好";
   const stats = [
-    [lessonCount, "今日课程", "go-grid"],
-    [homework ? activeTasks().length : "—", "待做作业", "go-tasks"],
+    [plan.available ? plan.rows.length : "—", "今日课程", "go-grid"],
+    [homework ? tasks.length : "—", "待做作业", "go-tasks"],
     [homework ? due : "—", "今天截止", "due-today"],
   ];
-  return (
-    title(
-      greeting + "，南师同学",
-      today + " · 南师一览",
-    ) +
+  return title(greeting + "，南师同学", today + " · 南师一览") +
+    (nativeApp && !validSchoolAccount(activeSchoolAccount) ? btn("登录校园账号", "school-login", "tinybtn academic-back") : "") +
     '<div class="metrics">' +
-    stats
-      .map(
-        ([n, label, action]) =>
-          `<button data-act="${action}"><b>${n}</b><span>${label}</span></button>`,
-      )
-      .join("") +
-    "</div>" +
-    hero() +
-    '<section class="card deadlines">' +
-    panel("tasks", "学习通待办", btn("全部 " + icon("arrow"), "go-tasks")) +
-    taskRows() +
-    '<div class="foot">' +
-    (homework ? "" : syncEmpty("chaoxing")) +
-    "</div></section>" +
-    academicCards()
-  );
+    stats.map(([n,label,action]) => '<button data-act="' + action +
+      '"><b>' + n + '</b><span>' + label + '</span></button>').join("") + '</div>' +
+    todayCoursesCard(plan,w) +
+    '<div class="today-sidecards">' + dormPower.card() + todayHomeworkCard(tasks) + libraryEntry() + '</div>' +
+    academicCards();
 }
 function timetableDate(day, selectedWeek = week) {
   const reference = usePersonal
@@ -652,8 +1551,10 @@ function scheduleGrid(targetWeek, targetColumn) {
   const headers = days
     .map((day) => {
       const iso = timetableDate(day, targetWeek);
-      return `<button class="dayhead" aria-label="${iso || ""} ${weekday(day)}" aria-pressed="${day === selected}" data-act="day-${day}">
-      <span>${weekday(day)}</span><b>${iso ? Number(iso.slice(-2)) : "·"}</b></button>`;
+      const isToday = day === current;
+      const dayText = isToday && !dailyView ? "今天" : weekday(day);
+      return `<button class="dayhead${isToday && !dailyView ? " tt-today-head" : ""}" aria-label="${iso || ""} ${weekday(day)}${isToday ? "，今天" : ""}"${isToday ? ' aria-current="date"' : ""} aria-pressed="${day === selected}" data-act="day-${day}">
+      <span>${dayText}</span><b>${iso ? Number(iso.slice(-2)) : "·"}</b></button>`;
     })
     .join("");
   const axis = Array.from({ length: lastSlot }, (_, i) => {
@@ -687,9 +1588,12 @@ function scheduleGrid(targetWeek, targetColumn) {
       <strong>${esc(c[3])}</strong>${place}${badge ? '<em class="rule-chip">' + badge + "</em>" : ""}${indices.length > 1 ? '<small class="alternatives">' + indices.length + " 项排课 ›</small>" : ""}</button>`;
     })
     .join("");
-  return {date, html:`<div class="tt-week" data-week-date="${date || ""}" style="--days:${days.length};--slots:${lastSlot}">
+  const todayLane = !dailyView && current
+    ? `<div class="tt-today-lane" aria-hidden="true" style="grid-column:${bodyDays.indexOf(current) + 2};grid-row:1 / -1"></div>`
+    : "";
+  return {date, html:`<div class="tt-week${dailyView ? "" : " tt-week-overview"}" data-week-date="${date || ""}" style="--days:${days.length};--slots:${lastSlot}">
     <div class="tt-days"><span class="month-label">${date ? Number(date.slice(5, 7)) + "月" : "节次"}</span>${headers}</div>
-    <div class="tt-scroll" tabindex="0" aria-label="课表"><div class="tt-body" style="--days:${bodyDays.length}">${axis}${cards}</div></div></div>`};
+    <div class="tt-scroll" tabindex="0" aria-label="课表"><div class="tt-body" style="--days:${bodyDays.length}">${todayLane}${axis}${cards}</div></div></div>`};
 }
 function scheduleCaption(targetWeek, date) {
   const source = personal.version === 1 ? "" : Math.min(...personal.covered) + "–" + Math.max(...personal.covered) + " 周";
@@ -756,7 +1660,7 @@ function taskContent(filter, all = activeTasks(), groups = taskGroups(all)) {
     (visible.length
       ? ""
       : '<div class="card empty">' +
-        (nativeApp && !homework
+        (liveWork && !homework
           ? "登录后查看待做作业"
           : homework && (!personal || personal.startOfTerm !== termStart(zhDate())) && !all.length
             ? "暂无已确认属于本学期的待办"
@@ -784,7 +1688,7 @@ function profile() {
   const learningStatus = homeworkBusy ? accountStatus : homework ? workSummary() :
     learningConnected ? "已连接 · 等待同步作业" : "读取本学期待做作业";
   const loginRows =
-    (!linked ? profileRow("school-login", "grid", "blue", "登录学校账号", "使用学号和学校统一认证密码", !!connection || loggingOut) + syncCard("account", true) : "") +
+    (!linked || loginRequired.has("school") ? profileRow("school-login", "grid", "blue", "登录学校账号", "使用学号和学校统一认证密码", !!connection || loggingOut) + syncCard("account", true) : "") +
     (!learningConnected ? profileRow("learning-login", "tasks", "teal", "登录学习通", "使用手机号和学习通密码", !!connection || loggingOut) + syncCard("chaoxing", true) : "");
   return `<div class="heading profile-heading"><h1>我的</h1></div>
     <section class="card profile-intro">
@@ -796,7 +1700,7 @@ function profile() {
     ${profileGroup("数据与同步",
       `<label class="setting-row profile-row profile-toggle">
         <span class="profile-icon tint-teal">${icon("refresh")}</span>
-        <span class="profile-row-text"><strong id="auto-sync-label">自动同步作业</strong><small>只自动刷新学习通作业；课表和成绩手动更新</small></span>
+        <span class="profile-row-text"><strong id="auto-sync-label">自动同步作业</strong><small>打开时先查学习通收件箱；距上次遍历满 6 小时再补查课程</small></span>
         <input id="auto-sync" type="checkbox" role="switch" aria-labelledby="auto-sync-label" ${autoSync ? "checked" : ""}>
       </label>` +
       ((linked || learningConnected) ?
@@ -816,10 +1720,11 @@ function profile() {
     ${profileGroup("账号与教务",
       profileRow("account-manager", "profile", "blue", "账号管理", "已保存 " + savedSchoolAccounts.size + " 个学校账号", loggingOut) +
       profileRow("confirm-logout", "swap", "amber", "退出登录",
-        "退出本机学校与学习通会话",
-        !nativeApp || !!connection || loggingOut))}
+        liveWork ? "退出本机学校与学习通会话" : "在电脑在线版或安卓中使用",
+        !liveWork || !!connection || loggingOut))}
     ${profileGroup("设置",
       profileRow("appearance-settings", "type", "blue", "外观", "主题、字体大小") +
+      (nativeApp ? profileRow("desktop-widgets", "grid", "blue", "添加桌面小组件", "今日课表 · 本周课表") : "") +
       profileRow("launch-settings", "home", "violet", "启动首屏",
         launchPages.find(([page]) => page === launchPage)[1] + " · 下次打开时显示") +
       profileRow("check-update", "refresh", "teal", "检查更新", versionLabel()))}
@@ -829,6 +1734,7 @@ function profile() {
       '<small>仅统计已同意参与的安装及使用次数</small></span><input id="usage-stats" type="checkbox" ' +
       'role="switch" aria-labelledby="stats-label" ' + (consent ? 'checked' : '') + '></label>') : ""}
     ${profileGroup("关于",
+      profileRow("app-suggestion", "book", "teal", "进度反馈", "新增功能、改进建议和问题反馈") +
       profileRow("about-app", "info", "blue", "关于南师一览", "版本 " + esc(versionLabel()) + " · 安全与隐私"))}`;
 }
 function showFontSettings() {
@@ -903,10 +1809,13 @@ function render() {
   document.querySelector('meta[name="theme-color"]').content =
     document.documentElement.dataset.theme === "light" ? "#e7edf7" : "#2b3036";
   document.body.classList.toggle("schedule-page", tab === "grid");
-  const pages = { home, grid: schedule, tasks, profile, grades: gradesPage, exams: examsPage };
-  const selectedTab = tab === "grades" || tab === "exams" ? "home" : tab;
+  document.body.classList.toggle("school-login-screen", tab === "schoolLogin");
+  const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage,
+    power: dormPower.page, library: library.page, libraryPersonal: libraryPersonal.page };
+  const selectedTab = tab === "schoolLogin" || tab === "grades" || tab === "exams" || tab === "power" || tab === "library" || tab === "libraryPersonal" ? "home" : tab;
   const content = pages[tab]();
   $("main").innerHTML = content;
+  if (tab === "library") library.queueMore();
   queueSwipePreparation();
   updateSyncClocks();
   updateDock(selectedTab);
@@ -1000,7 +1909,10 @@ function openSheet(label, body, actions = "", includeClose = true) {
     "</div>";
   showSheetDialog(d, label);
 }
-function got(name) {
+function got(name, refreshOnArrival = true) {
+  if (tab === "schoolLogin" && name !== tab &&
+      (schoolLoginFlow.busy || (nativeApp && !window.campusPreviewTime && !validSchoolAccount(activeSchoolAccount)))) return;
+  if (tab === "libraryPersonal" && name !== tab) libraryPersonal.clear();
   if (name !== "profile" && tab === "profile" && $("dialog").open &&
       ($("sheet").querySelector('[data-provider="account"]') ||
        ($("sheet").querySelector("#sync-log") && syncProgressProfileOnly(detailsKind)))) $("dialog").close();
@@ -1014,10 +1926,93 @@ function got(name) {
   render();
   window.scrollTo(0, 0);
   if (changedPage) animatePageEntry(name);
-  queueMicrotask(refreshVisibleData);
+  if (refreshOnArrival) queueMicrotask(refreshVisibleData);
 }
 let schoolBusy = false;
-function schoolLogin() { return openAccount("account"); }
+function schoolLogin() {
+  if (!validSchoolAccount(activeSchoolAccount) || loginRequired.has("school")) {
+    return openSchoolLogin("", activeSchoolAccount || "");
+  }
+  return openAccount("account");
+}
+
+const schoolLoginFlow = {busy:false, stage:"", issue:"", user:"", batchResult:[]};
+function openSchoolLogin(issue = "", account = "") {
+  if (schoolLoginFlow.busy || connection || loggingOut) return;
+  if ($("dialog").open) $("dialog").close();
+  Object.assign(schoolLoginFlow,{issue,user:account,batchResult:[]});
+  got("schoolLogin",false);
+}
+
+function schoolLoginPage() {
+  const f = schoolLoginFlow, saved = schoolCredentialStatus();
+  const disabled = f.busy || connection || loggingOut;
+  const summary = f.batchResult.length ? '<ul class="school-login-results">' + f.batchResult.map(([label,state]) =>
+    '<li><span>' + esc(label) + '</span><strong>' + esc(state) + '</strong></li>').join("") + "</ul>" : "";
+  return '<section class="card school-login-card"><span class="account-icon">' + icon("profile") + "</span>" +
+    '<h1>登录校园账号</h1><p class="subtitle">使用南阳师范学院统一身份认证</p>' +
+    (f.busy ? '<p class="school-login-status" role="status" aria-live="polite">' +
+      esc(f.stage || accountStatus || "正在连接学校…") + "</p>" :
+      '<form class="account-form" data-school-page><label>学号<input name="account" required maxlength="128" ' +
+      'autocomplete="username" inputmode="text" value="' + esc(f.user) + '"></label>' +
+      '<label>统一认证密码<input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>' +
+      (f.issue ? '<p class="account-error" role="alert">' + esc(f.issue) + '</p>' : "") +
+      (nativeApp ? '<label class="setting-row profile-row profile-toggle remember-learning"><span>记住密码（加密保存在本机）</span>' +
+        '<input name="rememberLearning" type="checkbox" role="switch"' + (saved & 5 ? " checked" : "") + '></label>' : "") +
+      '<button type="submit" class="account-submit"' + (disabled ? " disabled" : "") + '>登录并刷新校园数据</button></form>' +
+      (nativeApp && (saved & 1) ? '<button type="button" class="tinybtn" data-act="school-page-saved"' +
+        (disabled ? " disabled" : "") + '>使用已保存的密码</button>' : "")) + summary +
+    '<p class="foot">登录后刷新课表、考试安排和教务成绩；已设置宿舍时也更新电量。</p></section>';
+}
+
+async function submitSchoolPage(credentials, manualSaved = false) {
+  const f = schoolLoginFlow;
+  if (f.busy || connection || loggingOut || tab !== "schoolLogin") return;
+  f.user = credentials?.account || activeSchoolAccount || "";
+  f.issue = ""; f.busy = true; f.batchResult = [];
+  const advance = stage => { f.stage = stage; render(); };
+  const result = (label,state) => f.batchResult.push([label,state]);
+  let loggedIn = false;
+  try {
+    advance("正在登录并刷新课表与考试安排…");
+    const scheduleOk = await runAccount("account",credentials,true,false,manualSaved);
+    loggedIn = (scheduleOk || (accountAuthenticated && !syncHistory.account?.needsLogin)) &&
+      validSchoolAccount(activeSchoolAccount);
+    credentials = null;
+    if (!loggedIn) {
+      f.issue = syncHistory.account?.message || "未能登录校园账号，请重试。";
+      return;
+    }
+    const identity = activeSchoolAccount;
+    promptStatsAfterSchoolLogin();
+    result("学校课表",scheduleOk ? "已刷新" : "刷新失败");
+    result("考试安排",scheduleOk && !personal?.assessmentError && Array.isArray(personal?.assessment?.exams) ? "已刷新" : "未更新");
+    advance("正在刷新教务成绩…");
+    const gradesOk = await runAccount("grades",null,true);
+    result("教务成绩",gradesOk ? "已刷新" : "刷新失败");
+    if (activeSchoolAccount === identity && dormPower.canRefresh()) {
+      advance("正在刷新宿舍电量…");
+      result("宿舍电量",await dormPower.refresh() ? "已刷新" : "刷新失败");
+    } else if (activeSchoolAccount === identity && dormPower.hasRoom()) {
+      result("宿舍电量","未更新");
+    }
+    saveWidgets();
+  } catch {
+    if (!loggedIn) f.issue = "未能完成校园登录，请重试。";
+    else result("校园数据","部分未更新");
+  } finally {
+    f.busy = false; f.stage = "";
+    if (tab === "schoolLogin") {
+      if (!loggedIn) render();
+      else {
+        f.user = "";
+        got("home",false);
+        const failed = f.batchResult.filter(([,state]) => state !== "已刷新").map(([label]) => label);
+        notice(failed.length ? "学校账号已登录 · " + failed.join("、") + "未刷新" : "学校账号已登录 · 校园数据已刷新", 6200);
+      }
+    }
+  }
+}
 
 let connection = "";
 let accountStatus = "";
@@ -1066,7 +2061,14 @@ function showLoginSettings() {
 }
 function accountForm(kind, issue = "", savedAccount = "", full = false, catalog = false) {
   const remember = (kind === "account" ? schoolCredentialStatus() : learningCredentialStatus()) & 5;
-  if (kind === "account" && tab !== "profile") return;
+  if (!learningKind(kind)) {
+    const origin = tab;
+    if (connection) queueMicrotask(() => {
+      if (tab === origin && !connection) openSchoolLogin(issue, savedAccount);
+    });
+    else openSchoolLogin(issue,savedAccount);
+    return;
+  }
   const provider = providers[kind];
   const d = $("dialog");
   $("sheet").innerHTML = `<form class="account-form" data-provider="${kind}" data-full="${full ? 1 : 0}" data-catalog="${catalog ? 1 : 0}">
@@ -1088,21 +2090,58 @@ function accountForm(kind, issue = "", savedAccount = "", full = false, catalog 
 }
 document.addEventListener("submit", event => {
   const form = event.target;
+  if (form.matches("[data-lib-search]")) {
+    event.preventDefault();
+    void library.search(true);
+    return;
+  }
   if (!form.matches(".account-form")) return;
   event.preventDefault();
   const data = {account: form.elements.account.value.trim(), password: form.elements.password.value};
   if (!data.account || !data.password) return;
   if (form.elements.rememberLearning?.checked) data.remember = true;
+  if (form.matches("[data-school-page]")) {
+    form.reset();
+    void submitSchoolPage(data);
+    return;
+  }
   form.reset();
   $("dialog").close();
   runAccount(form.dataset.provider, data, false, form.dataset.full === "1", false, form.dataset.catalog === "1");
 });
 
 async function openAccount(kind, quiet = false, full = false) {
-  if (!nativeApp || !window.CampusAccount || (kind === "account" && tab !== "profile")) return;
+  if (kind === "account" && tab !== "profile") return;
+  if (window.campusPreviewTime) {
+    if (!quiet) openSheet("功能预览", "当前展示虚构数据。");
+    return;
+  }
   if (connection || loggingOut) {
     if (!quiet && connection && !syncProgressProfileOnly(connection)) notice(accountStatus, 0);
     return;
+  }
+  if (!nativeApp) {
+    let ready = false;
+    for (const origin of new Set([desktopOrigin, ...localOrigins])) {
+      try {
+        const health = await fetch(origin + "/health", {signal: AbortSignal.timeout(1800)});
+        const data = await health.json();
+        if (data.app !== "nynu-campus" || !(data.build >= 21) || !data.academicRecords ||
+            (kind.endsWith("-cookie") && !data.sessionManagement)) continue;
+        if (origin !== location.origin) {
+          const entry = {account: "/#school-login", chaoxing:"/#learning-login",
+            grades:"/#grades", "school-cookie":"/#school-cookie", "learning-cookie":"/#learning-cookie"};
+          if (!quiet) location.assign(origin + entry[kind]);
+          return;
+        }
+        ready = true;
+        break;
+      } catch {}
+    }
+    if (!ready) {
+      if (!quiet) openSheet("无法登录", "此功能仅在安卓应用内可用。");
+      return;
+    }
   }
   const learning = learningKind(kind);
   const needsLogin = loginRequired.has(learning ? "learning" : "school");
@@ -1117,6 +2156,41 @@ async function openAccount(kind, quiet = false, full = false) {
   return runAccount(kind, null, quiet, full);
 }
 
+async function desktopSync(kind, credentials) {
+  const route = learningKind(kind) ? "chaoxing" : "account";
+  const deadline = Date.now() + 240000;
+  async function call(action, payload, job) {
+    const response = await fetch("/" + route + "/" + action, {
+      method: "POST", headers: {"Content-Type": "application/json", ...(job ? {Authorization: "Bearer " + job} : {})},
+      body: JSON.stringify(payload || {}), signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      const error = new Error(data.error || "服务暂不可用，请稍后重试");
+      error.auth = response.status === 401;
+      throw error;
+    }
+    return data;
+  }
+  const expectedAccount = !credentials && route === "account" && validSchoolAccount(activeSchoolAccount)
+    ? activeSchoolAccount : "";
+  const {job, stage} = await call(credentials ? "connect" : "refresh", {
+    ...credentials, purpose:kind.endsWith("-cookie") ? "session" : kind, expectedAccount,
+  });
+  window.accountStage(stage);
+  let targetOpen = false;
+  while (true) {
+    await new Promise(resolve => setTimeout(resolve, 420));
+    if (targetOpen && !kind.endsWith("-cookie")) window.accountStage("read");
+    const data = await call("status", null, job);
+    if (data.stage) window.accountStage(data.stage);
+    if (data.authenticated) {
+      targetOpen = true;
+      window.accountProgress(data.identity);
+    }
+    if (!data.pending) return data;
+  }
+}
 window.accountProgress = identity => {
   if (!connection || accountAuthenticated) return;
   if (learningKind(connection)) {
@@ -1139,9 +2213,10 @@ window.accountResult = (data, message, auth) => {
   if (message) reject(Object.assign(new Error(message), {auth}));
   else resolve(data);
 };
-async function runAccount(kind, credentials, quiet, full = false, manualSaved = false, catalog = false) {
-  if (!nativeApp || !window.CampusAccount || connection || loggingOut || (kind === "account" && tab !== "profile")) return;
+async function runAccount(kind, credentials, quiet, full = false, manualSaved = false, catalog = false, inboxCourses = null) {
+  if (connection || loggingOut || (kind === "account" && tab !== "profile" && tab !== "schoolLogin")) return;
   connection = kind;
+  if (credentials && kind === "chaoxing") resetLearningInbox();
   if (!quiet && tab === "profile" && (kind === "account" || kind === "chaoxing")) manualSyncExpanded = true;
   accountSubmitted = !!credentials;
   accountAuthenticated = false;
@@ -1156,19 +2231,39 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
   render();
   if (!quiet && !syncProgressProfileOnly(kind)) notice(accountStatus, 0);
   try {
-    const data = await new Promise((resolve, reject) => {
+    const data = nativeApp ? await new Promise((resolve, reject) => {
       nativeResult = {resolve, reject};
       const expected = schoolBusy && validSchoolAccount(activeSchoolAccount) ? activeSchoolAccount : "";
       window.CampusAccount.connect(kind, credentials?.account || expected, credentials?.password || "",
-        kind === "chaoxing" ? homeworkCourseScope(full, catalog) : "", !!credentials?.remember, manualSaved);
-    });
+        kind === "chaoxing" ? homeworkCourseScope(full, catalog, inboxCourses) : "", !!credentials?.remember, manualSaved);
+    }) : await desktopSync(kind, credentials);
     window.accountStage("save");
     if (kind === "account") {
       if (!window.acceptPortalWeek(data, true, true)) throw new Error("课表未保存，请重试");
     } else if (kind === "grades") acceptGrades(data);
     else if (kind === "chaoxing") {
       if (catalog || Array.isArray(data.courseCatalog)) receiveLearningCatalog(data.courseCatalog);
-      if (!catalog) window.acceptAssignments(data, !credentials);
+      if (inboxCourses) {
+        if (data.inboxTargeted !== true || !Array.isArray(data.checkedCourseIds)) throw new Error("定向作业结果格式异常");
+        if (data.checkedCourseIds.length) window.acceptAssignments(data, true, data.checkedCourseIds);
+      } else if (!catalog) {
+        const countsKnown = nativeApp && Number.isSafeInteger(data?.scanned) && Number.isSafeInteger(data?.total) &&
+          data.scanned >= 0 && data.total >= data.scanned && Array.isArray(data.items);
+        if (countsKnown) {
+          window.accountStep((full ? "全量查找" : "作业同步") + " · 已查 " + data.scanned + "/" + data.total +
+            " 门课 · 读取 " + data.items.length + " 条待办");
+          if (data.scanned === 0 && data.items.length === 0 && (full || !data.manualSelection) &&
+              !credentials && homework?.items?.length && homework.start === termStart(zhDate()))
+            throw new Error("本次未读取任何课程，已保留上次待办");
+        }
+        window.acceptAssignments(data, !credentials);
+        if (countsKnown) {
+          window.accountStep((full ? "全量查找" : "作业同步") + " · 已查 " + data.scanned + "/" + data.total +
+            " 门课" + (full && Number.isSafeInteger(data.fullSkipped) && data.fullSkipped > 0
+              ? " · 已跳过 " + data.fullSkipped + " 门" : "") +
+            " · 读取 " + data.items.length + " 条待办 · 本学期显示 " + activeTasks().length + " 条");
+        }
+      }
       learningConnected = true;
     } else {
       if (!data.session) throw new Error("官方会话未更新");
@@ -1182,9 +2277,13 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
       }
     }
     loginRequired.delete(service);
+    if (service === "school") dormPower.connected();
     if (credentials && !accountAuthenticated) trackUsage("login_ok", kind);
-    trackUsage("sync_ok", kind);
-    finishSync("");
+    const incompleteFull = kind === "chaoxing" && !catalog && data?.partialFullScan === true;
+    if (!incompleteFull) trackUsage("sync_ok", kind);
+    finishSync(incompleteFull
+      ? "部分完成，未查课程的旧待办已保留" + (data.partialIssue ? " · " + String(data.partialIssue).slice(0,160) : "")
+      : "");
     if (catalog && tab === "profile" && !$("dialog").open) showLearningCourses();
     if (data?.remembered === false && tab === "profile") {
       const status = kind === "account" ? schoolCredentialStatus() : learningCredentialStatus();
@@ -1193,6 +2292,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
     if (typeof data?.remembered === "boolean" && tab === "profile" && !$("dialog").open) showLoginSettings();
     saveWidgets();
     if (!quiet && !syncProgressProfileOnly(kind)) notice((credentials ? "登录成功 · " : "") + providers[kind].success, 4200);
+    return true;
   } catch (err) {
     nativeResult = null;
     const message = err.name === "TimeoutError" ? "读取超过响应时间，请重试" :
@@ -1223,6 +2323,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
   }
 }
 function clearSchoolData() {
+  dormPower.clear();
   localStorage.setItem(schoolAccountsKey, JSON.stringify([...savedSchoolAccounts]));
   if (personal?.schoolLogin) {
     localStorage.removeItem("nynu-personal-week-v1");
@@ -1240,6 +2341,7 @@ function clearSchoolData() {
 }
 function clearLearningData() {
   resetHomeworkSelection();
+  resetLearningInbox();
   localStorage.removeItem("nynu-homework");
   localStorage.removeItem("nynu-learning-connected");
   homework = null;
@@ -1248,19 +2350,30 @@ function clearLearningData() {
   clearSyncResults("chaoxing", "learning-cookie");
 }
 async function logout(scope) {
-  if (!nativeApp || !window.CampusAccount || connection || loggingOut) return false;
+  if (connection || loggingOut) return false;
   loggingOut = true;
   $("dialog").close();
   render();
   notice("正在退出登录…", 0);
   try {
-    const data = await new Promise((resolve, reject) => {
-      nativeResult = {resolve, reject};
-      window.CampusAccount.logout(scope);
-    });
-    if (!data.cleared) throw new Error("登录会话未清除，请重试");
-    clearSchoolData();
-    if (scope === "all") clearLearningData();
+    if (nativeApp) {
+      const data = await new Promise((resolve, reject) => {
+        nativeResult = {resolve, reject};
+        window.CampusAccount.logout(scope);
+      });
+      if (!data.cleared) throw new Error("登录会话未清除，请重试");
+      clearSchoolData();
+      if (scope === "all") clearLearningData();
+    } else {
+      const services = scope === "all" ? ["account", "chaoxing"] : ["account"];
+      const results = await Promise.allSettled(services.map(async service => {
+        const r = await fetch("/" + service + "/logout", {method:"POST", signal:AbortSignal.timeout(8000)});
+        if (!r.ok || !(await r.json()).cleared) throw new Error();
+        if (service === "account") clearSchoolData();
+        else clearLearningData();
+      }));
+      if (results.some(result => result.status === "rejected")) throw new Error("部分会话未清除，请在最新版在线预览重试");
+    }
     saveWidgets();
     notice("已退出登录", 4200);
     return true;
@@ -1270,7 +2383,8 @@ async function logout(scope) {
     return false;
   } finally {
     loggingOut = false;
-    render();
+    if (nativeApp && !window.campusPreviewTime && !validSchoolAccount(activeSchoolAccount)) openSchoolLogin();
+    else render();
   }
 }
 async function removeSchoolAccount(index) {
@@ -1284,11 +2398,46 @@ async function removeSchoolAccount(index) {
     localStorage.setItem(schoolAccountsKey, JSON.stringify(next));
     savedSchoolAccounts.delete(account);
     render();
-    showAccountManager();
+    if (tab !== "schoolLogin") showAccountManager();
     notice("已移除学校账号");
   } catch { notice("无法移除本机记录，请重试"); }
 }
 function act(a) {
+  if (a === "school-page-saved" && tab === "schoolLogin" && (schoolCredentialStatus() & 1)) { void submitSchoolPage(null,true); return; }
+  if (a === "return-school-grades") { return; }
+  if (a.startsWith("power-")) { dormPower.action(a); return; }
+  if (a === "libp-login") { window.CampusAccount?.verifyLibraryLogin?.(); return; }
+  if (a.startsWith("lib-")) { library.action(a); return; }
+  if (a === "go-library") { got("library"); return; }
+  if (a === "go-library-personal" && tab === "library") { got("libraryPersonal"); return; }
+  if (a === "verify-library-login" && tab === "libraryPersonal") { window.CampusAccount?.verifyLibraryLogin?.(); return; }
+  if (tab === "libraryPersonal") {
+    if (a === "toggle-library-renew-all") { libraryPersonal.toggleAll(); return; }
+    if (a === "preview-library-renew") { libraryPersonal.previewRenew(); return; }
+    if (a === "confirm-library-renew") { libraryPersonal.confirmRenew(); return; }
+    const loan = a.match(/^pick-library-renew-(\d+)$/);
+    if (loan) { libraryPersonal.toggle(Number(loan[1])); return; }
+  }
+  if (a === "sync-library-personal" && tab === "libraryPersonal") { libraryPersonal.sync(); return; }
+  if (a === "desktop-widgets" && tab === "profile" && nativeApp) {
+    openSheet("添加桌面小组件", '<p>也可以长按桌面空白处，在小组件列表中选择「南师一览」。</p>' +
+      btn("今日课表 · 4×2", "pin-widget-today") + btn("本周课表 · 4×4", "pin-widget-week"));
+    return;
+  }
+  if ((a === "pin-widget-today" || a === "pin-widget-week") && tab === "profile" && nativeApp) {
+    if (typeof window.CampusAccount?.pinScheduleWidget === "function") {
+      saveWidgets();
+      window.CampusAccount.pinScheduleWidget(a === "pin-widget-today" ? "today" : "week");
+    } else notice("请长按桌面空白处，在小组件列表中选择南师一览");
+    return;
+  }
+  if (a === "app-suggestion" && tab === "profile") { showAppSuggestion(); return; }
+  if (a === "app-suggestion-types" && tab === "profile") { toggleSuggestionTypes(); return; }
+  if (a.startsWith("app-suggestion-type-") && tab === "profile") {
+    toggleSuggestionTypes(a.slice("app-suggestion-type-".length));
+    return;
+  }
+  if (a === "send-app-suggestion" && tab === "profile") { void sendAppSuggestion(); return; }
   if (a === "about-app" && tab === "profile") { showAboutApp(); return; }
   if (a === "open-project-repository" && tab === "profile" && $("dialog").open) {
     if (typeof window.CampusAccount?.openProjectRepository === "function") window.CampusAccount.openProjectRepository();
@@ -1343,7 +2492,10 @@ function act(a) {
     runAccount("chaoxing", null, false, flags?.full === "1", true, flags?.catalog === "1");
     return;
   }
-  if (a === "stats-enable" || a === "stats-disable") { setStatsConsent(a === "stats-enable"); return; }
+  if (a === "stats-enable" || a === "stats-disable") {
+    if ($("dialog").open && $("sheet").querySelector(".usage-consent-copy")) setStatsConsent(a === "stats-enable");
+    return;
+  }
   if (a === "check-update") { checkForUpdate(); return; }
   if (a === "download-update") { downloadUpdate(); return; }
   if (a === "feedback-exam" || a === "feedback-review") {
@@ -1411,7 +2563,8 @@ function act(a) {
   if (a.startsWith("remove-school-")) { removeSchoolAccount(Number(a.slice("remove-school-".length))); return; }
   if (a === "switch-school") {
     if (!connection && !loggingOut) {
-      if (nativeApp) accountForm("account");
+      if (liveWork) accountForm("account");
+      else openAccount("account");
     }
     return;
   }
@@ -1573,6 +2726,7 @@ document.addEventListener("click", (e) => {
   if (button) act(button.dataset.act);
 });
 document.addEventListener("input", event => {
+  if (event.target.id === "dorm-room-search") { dormPower.search(event.target); return; }
   const key = event.target.dataset?.scheduleDisplay;
   if (key === "text" || key === "radius") {
     scheduleDisplay[key] = scheduleDisplayValue(key, event.target.valueAsNumber);
@@ -1649,6 +2803,7 @@ $("dialog").addEventListener("cancel", event => {
 });
 $("dialog").addEventListener("close", () => {
   if ($("dialog").open) return;
+  dormPower.closePicker();
   sheetMotion?.cancel();
   sheetMotion = null;
   sheetView = "";
@@ -1659,8 +2814,9 @@ window.dismissOrHome = () => {
     closeSheet();
     return true;
   }
+  if (tab === "schoolLogin") return schoolLoginFlow.busy;
   if (tab !== "home") {
-    got("home");
+    got(tab === "libraryPersonal" ? "library" : "home");
     return true;
   }
   return false;
@@ -1669,15 +2825,40 @@ setInterval(() => {
   if (tab === "home" && usePersonal && !$("dialog").open)
     render();
 }, 30000);
+if (nativeApp && !window.campusPreviewTime && !validSchoolAccount(activeSchoolAccount)) {
+  tab = "schoolLogin";
+}
 applyTheme();
 window.openWidgetPage = page => {
   if (page === "grid" && usePersonal) { week = activePersonalWeek(); selectedColumn = null; }
-  if (page === "tasks") taskFilter = "all";
-  if (page === "grid" || page === "tasks") got(page);
+  if (page === "grid" || page === "home") got(page);
 };
 saveWidgets();
 beginOptionalServices();
 
+if (location.origin === desktopOrigin && location.hash === "#grades") {
+  history.replaceState(null, "", "/");
+  act("grades");
+}
+if (
+  location.origin === desktopOrigin &&
+  ["#school-login", "#exams-sync"].includes(location.hash)
+) {
+  history.replaceState(null, "", "/");
+  got("profile");
+  schoolLogin();
+}
+if (location.origin === desktopOrigin && location.hash === "#learning-login") {
+  history.replaceState(null, "", "/");
+  got("tasks");
+  syncHomework();
+}
+if (location.origin === desktopOrigin && ["#school-cookie", "#learning-cookie"].includes(location.hash)) {
+  const kind = location.hash.slice(1);
+  history.replaceState(null, "", "/");
+  got("profile");
+  openAccount(kind);
+}
 window.accountRendererRecovered = kind => {
   const now = Date.now();
   for (const provider of Object.keys(providers)) lastSyncAttempt.set(provider, now);
@@ -1687,12 +2868,56 @@ window.accountRendererRecovered = kind => {
   if (tab !== "profile") got("profile");
   else render();
 };
+const homeworkSweepIntervalMs = 6 * 60 * 60 * 1000;
+const validInboxId = id => typeof id === "string" && /^[A-F0-9]{32}$/i.test(id);
+window.learningInboxResult = data => inboxResult?.(data);
+async function checkLearningOnOpen(bridge, sweepDue) {
+  const epoch = learningSessionEpoch;
+  const data = await new Promise(resolve => {
+    const timer = setTimeout(() => complete(null), 9500);
+    const complete = result => { clearTimeout(timer); inboxResult = null; resolve(result); };
+    inboxResult = complete;
+    try { bridge.checkLearningInbox(); } catch { complete(null); }
+  });
+  if (epoch !== learningSessionEpoch || !autoSync || document.hidden || connection || loggingOut ||
+      !learningConnected || loginRequired.has("learning")) return;
+  const rows = Array.isArray(data?.publications) ? data.publications.filter(row =>
+    validInboxId(row?.id) && typeof row.course === "string" && row.course.length > 0 && row.course.length <= 170) : null;
+  const cache = readAcademicCache(learningInboxKey);
+  const start = termStart(zhDate());
+  const known = new Set(cache?.start === start && Array.isArray(cache.ids) ? cache.ids.filter(validInboxId) : []);
+  const hints = [...new Set((rows || []).filter(row => !known.has(row.id)).map(row => row.course))];
+  if (sweepDue) {
+    if (!await runAccount("chaoxing", null, true)) return;
+  } else if (hints.length) {
+    // A targeted refresh requires a current-term baseline; otherwise the normal sweep seeds it.
+    if (!start || homework?.start !== start || !await runAccount("chaoxing", null, true, false, false, false, hints)) return;
+  }
+  if (rows && epoch === learningSessionEpoch) {
+    try { localStorage.setItem(learningInboxKey, JSON.stringify({start,ids:[...new Set([...rows.map(r=>r.id),...known])].slice(0,200)})); } catch {}
+  }
+}
 function refreshVisibleData() {
-  if (window.CampusAccount?.restoringAfterRendererExit?.()) return;
-  if (!autoSync || !nativeApp || document.hidden || connection || loggingOut || $("dialog").open) return;
-  const due = (kind, synced, interval) => Date.now() - Math.max(lastSyncAttempt.get(kind) || 0, synced || 0) >= interval;
-  if (learningConnected && !loginRequired.has("learning") &&
-      ["home", "tasks"].includes(tab) && due("chaoxing", homework?.synced, 5 * 60000)) {
+  const bridge = window.CampusAccount;
+  if (tab === "schoolLogin" || schoolLoginFlow.busy || bridge?.restoringAfterRendererExit?.()) return;
+  if (!autoSync || !liveWork || document.hidden || connection || loggingOut || $("dialog").open ||
+      !learningConnected || loginRequired.has("learning")) return;
+  const lastSweep = homework?.sweepAt ?? homework?.synced ?? 0;
+  if (nativeApp) {
+    const openedAt = bridge?.homeworkForegroundOpenedAt?.();
+    if (Number.isFinite(openedAt) && openedAt > 0 && !inboxResult) {
+      const sweepDue = !lastSweep || homework?.start !== termStart(zhDate()) ||
+        openedAt - lastSweep >= homeworkSweepIntervalMs;
+      if ((typeof bridge.checkLearningInbox === "function" || sweepDue) && bridge.claimHomeworkSweepForOpen(openedAt)) {
+        if (typeof bridge.checkLearningInbox === "function") void checkLearningOnOpen(bridge, sweepDue);
+        else runAccount("chaoxing", null, true);
+      }
+    }
+    return;
+  }
+  const lastAttempt = lastSyncAttempt.get("chaoxing") || 0;
+  if (["home", "tasks"].includes(tab) &&
+      Date.now() - Math.max(lastAttempt, lastSweep) >= homeworkSweepIntervalMs) {
     runAccount("chaoxing", null, true);
   }
 }

@@ -1,5 +1,17 @@
 "use strict";
 
+function dueTimestamp(item) {
+  const pattern = /^(?:截止(?:时间)?[：:]?\s*)?(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+  const exact = (typeof item?.deadline === "string" && item.deadline.trim().match(pattern)) || (typeof item?.due === "string" && item.due.trim().match(pattern));
+  if (!exact) return null;
+  const [year, month, day, hour, minute, second = "00"] = exact.slice(1);
+  const pad = n => n.padStart(2, "0");
+  if (Number(hour) > 23) return null;
+  const date = year + "-" + pad(month) + "-" + pad(day);
+  const millis = Date.parse(date + "T" + pad(hour) + ":" + minute + ":" + second + "+08:00");
+  return Number.isFinite(millis) && zhDate(new Date(millis)) === date ? millis : null;
+}
+
 function validSchoolAccount(account) {
   return typeof account === "string" && /^[\da-z-]{4,40}$/i.test(account);
 }
@@ -34,6 +46,7 @@ function setSchoolAccount(account, name = "") {
   }
   if (account === activeSchoolAccount) return;
   localStorage.setItem(schoolAccountKey, JSON.stringify(account));
+  dormPower.clear();
   activeSchoolAccount = account;
   clearSyncResults("grades");
   gradeFilter = "current";
@@ -42,6 +55,7 @@ function setSchoolAccount(account, name = "") {
     personal = null;
     usePersonal = false;
     week = semesterWeek(zhDate()) || 1;
+    saveWidgets();
   }
 }
 const validTermKey = term => typeof term === "string" && /^\d{4}-[12]$/.test(term);
@@ -166,7 +180,8 @@ function gradesPage() {
   const snapshot = cachedGrades();
   const syncing = connection === "grades";
   const summary = snapshot ? "上次同步 " + new Date(snapshot.synced).toLocaleString("zh-CN", {hour12:false}) : "入学以来 · 主修有效成绩";
-  return btn("‹ 返回今天", "go-home", "tinybtn academic-back") + title("成绩查询", summary) +
+  return btn("‹ 返回今天", "go-home", "tinybtn academic-back") +
+    title("成绩查询", summary) +
     (!snapshot && !validSchoolAccount(activeSchoolAccount)
       ? syncEmpty("grades") + syncCard("grades")
       : syncCard("grades") + '<div class="assignment-tools grade-tools">' +

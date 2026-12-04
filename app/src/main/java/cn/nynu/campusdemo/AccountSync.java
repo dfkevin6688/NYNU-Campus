@@ -37,13 +37,38 @@ final class AccountSync {
     private static final long HOMEWORK_LIMIT = 180_000;
     private static final long LEARNING_STEP_LIMIT = 18_000;
     private static final String LEARNING_HOME = "https://i.chaoxing.com/base";
+    // The power site answers 403 unless the request looks like WeChat, and its
+    // sign-in only completes when a CAS ticket already exists, so the caller must
+    // have signed in to the school account first.
+    private static final String POWER_ENTRY = "https://dk.nynu.edu.cn/outIndex/power";
+    private static final String POWER_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 6) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 "
+            + "MicroMessenger/8.0.44(0x18002c2b) NetType/WIFI Language/zh_CN";
+    private static final long POWER_LIMIT = 60_000;
+    private static final long POWER_LOGIN_LIMIT = 90_000;
+    private static final String DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final String SCHOOL_LOGIN = "https://authserver.nynu.edu.cn/authserver/login";
     private final MainActivity host;
     private final FrameLayout root;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinkedHashMap<String, JSONObject> tasks = new LinkedHashMap<>();
-    private final boolean school, grades, sessionOnly;
+    private final LinkedHashMap<String, JSONObject> fullCourseTasks = new LinkedHashMap<>();
+    private final Set<String> fullCheckedIds = new java.util.LinkedHashSet<>();
+    private int fullCompleted, fullSkipped;
+    private String fullFirstIssue = "", fullLastIssue = "";
+    private final boolean school, grades, sessionOnly, power;
     private final String kind;
     private final String reader, submit, academicEntry, academicReader, loginState;
+    private final String powerMode, powerParams, powerRequestId;
+    private String powerReader = "";
+    private boolean powerInjected, powerAuthTried, powerLoggingIn;
+    private int powerSubmitTries;
+    private String powerLastUrl = "";
+
+    private void powerLog(String text) {
+        if (power) android.util.Log.d("NYNU-POWER", text);
+    }
     private final String requestedAccount;
     private String account, password;
     private String rememberAccount, rememberPassword;
@@ -55,6 +80,7 @@ final class AccountSync {
     private final HomeworkCourseScope homeworkScope;
     private boolean catalogOnly, fullCourseScan;
     private Set<String> chosenCourses;
+    private Set<String> inboxCourses;
     private JSONArray courseCatalog = new JSONArray();
     private JSONArray courses;
     private JSONArray skippedNames = new JSONArray();
@@ -74,17 +100,27 @@ final class AccountSync {
 
     AccountSync(MainActivity host, FrameLayout root, String kind, String account, String password,
                 long loginStarted, String scope, boolean remember, boolean manualSaved) throws Exception {
+        this(host, root, kind, account, password, loginStarted, scope, remember, manualSaved, "", "", "");
+    }
+
+    AccountSync(MainActivity host, FrameLayout root, String kind, String account, String password,
+                long loginStarted, String scope, boolean remember, boolean manualSaved,
+                String powerMode, String powerParams, String powerRequestId) throws Exception {
         this.host = host;
         this.root = root;
         this.kind = kind;
-        this.school = !kind.equals("chaoxing") && !kind.equals("learning-cookie");
+        this.power = "power".equals(kind);
+        this.powerMode = power ? powerMode : "";
+        this.powerParams = power ? normalizedPowerParams(powerMode, powerParams) : "";
+        this.powerRequestId = power ? powerRequestId : "";
+        this.school = !power && !kind.equals("chaoxing") && !kind.equals("learning-cookie");
         this.grades = kind.equals("grades");
         this.sessionOnly = kind.endsWith("-cookie");
         this.requestedAccount = school ? account : "";
         this.account = account;
         this.password = password;
         this.manualSaved = kind.equals("chaoxing") && manualSaved;
-        this.canUseSaved = password.isEmpty() && (school
+        this.canUseSaved = !power && password.isEmpty() && (school
                 ? !requestedAccount.isEmpty() && (host.schoolVault().status() & 2) != 0
                 : this.manualSaved || (host.learningVault().status() & 2) != 0);
         if ((kind.equals("chaoxing") || kind.equals("account")) && !manualSaved && !account.isEmpty() && !password.isEmpty()) {
@@ -104,9 +140,22 @@ final class AccountSync {
         submit = asset("account-submit.js");
         academicEntry = school ? asset("academic-entry.js") : "";
         academicReader = school ? asset("academic-reader.js") : "";
-        loginState = school ? "" : asset("chaoxing-login-state.js");
-        reader = school ? "(async()=>{" + asset("calendar.js") + "\nreturn " + asset("portal-reader.js") + "})()"
+        loginState = school || power ? "" : asset("chaoxing-login-state.js");
+        reader = power ? "" : school ? "(async()=>{" + asset("calendar.js") + "\nreturn " + asset("portal-reader.js") + "})()"
                         : asset("chaoxing-reader.js");
+        if (power) powerReader = asset("power-reader.js");
+    }
+
+    /** Re-serialise the caller's object so no script text from the UI reaches the WebView. */
+    private static String normalizedPowerParams(String mode, String params) throws Exception {
+        JSONObject input = params == null || params.isEmpty() ? new JSONObject() : new JSONObject(params);
+        JSONObject clean = new JSONObject();
+        for (String key : new String[]{"areaId", "buildId", "compCode", "roomId"}) {
+            String value = input.optString(key, "");
+            if (!value.isEmpty() && value.matches("[0-9]{1,20}")) clean.put(key, value);
+        }
+        clean.put("mode", mode);
+        return clean.toString();
     }
     private HomeworkCourseScope parseHomeworkOptions(String scope) {
         if (scope == null || scope.length() > 48000) return null;
@@ -115,6 +164,14 @@ final class AccountSync {
             catalogOnly = input.optBoolean("catalog");
             fullCourseScan = input.optBoolean("full");
             JSONArray choices = input.optJSONArray("selected");
+            JSONArray hints = input.optJSONArray("inboxCourses");
+            if (hints != null) {
+                inboxCourses = new HashSet<>();
+                for (int i = 0; i < Math.min(hints.length(), 20); i++) {
+                    String name = hints.optString(i);
+                    if (!name.isEmpty() && name.length() <= 170) inboxCourses.add(normalizeCourseName(name));
+                }
+            }
             if (choices != null && choices.length() <= 512) {
                 Set<String> ids = new HashSet<>();
                 for (int i = 0; i < choices.length(); i++) {
@@ -133,7 +190,7 @@ final class AccountSync {
                 names.add((String)value);
             }
             HomeworkCourseScope filter = new HomeworkCourseScope(LocalDate.parse(input.getString("start")), names);
-            return filter.hasNames() || catalogOnly ? filter : null;
+            return filter.hasNames() || catalogOnly || fullCourseScan ? filter : null;
         } catch (Exception | LinkageError e) { return null; }
     }
 
@@ -149,7 +206,8 @@ final class AccountSync {
         String h = u.getHost();
 
         return "https".equals(u.getScheme()) && h != null && u.getUserInfo() == null &&
-                (u.getPort() == -1 || u.getPort() == 443) && (school ?
+                (u.getPort() == -1 || u.getPort() == 443) && (power ?
+                h.equals("dk.nynu.edu.cn") || h.equals("authserver.nynu.edu.cn") : school ?
                 h.equals("vpn.nynu.edu.cn") || h.equals("authserver.nynu.edu.cn") : h.endsWith(".chaoxing.com"));
     }
     void start() {
@@ -165,16 +223,46 @@ final class AccountSync {
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setSaveFormData(false);
         web.getSettings().setSavePassword(false);
-        web.getSettings().setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-        if (school) root.addView(web, 0, new FrameLayout.LayoutParams(-1,-1));
+        web.getSettings().setUserAgentString(power ? POWER_UA : DESKTOP_UA);
+        if (school || power) root.addView(web, 0, new FrameLayout.LayoutParams(-1,-1));
         else {
             prepareVerificationPanel();
             deadline = loginStarted + LOGIN_LIMIT;
         }
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                if (!r.isForMainFrame() || allowed(r.getUrl())) return false;
-                if (!school && v == web) {
+                if (!r.isForMainFrame()) return false;
+                Uri target = r.getUrl();
+                powerLog("nav " + target + (powerLoggingIn ? " [login]" : ""));
+                // 认证页在微信 UA 下会立刻跳企业微信，之后还会跳到微信自有域名。
+                // 必须在它跳走之前改用普通 UA 走账号密码，否则永远过不去。
+                if (power && "authserver.nynu.edu.cn".equals(target.getHost())) {
+                    // 拿到票据就够了：认证服务器之后会跳个人中心，其中还夹着明文 HTTP，
+                    // 跟着走必然被白名单和 cleartext 策略拦下。
+                    if (powerLoggingIn && hasSchoolTicket()) { goToPowerPage(); return true; }
+                    if (powerLoggingIn || hasSchoolTicket()) return false;
+                    if (beginPowerLogin()) return true;
+                    String need = "请先在「我的」登录学校账号并勾选记住密码，电费才能自动查询";
+                    handler.post(() -> { if (v == web) finish(issueJson("login_required", need), need, true); });
+                    return true;
+                }
+                String hostName = target.getHost() == null ? "" : target.getHost();
+                // 万一还是跳到了微信/企业微信自己的域名，说明落到了免密分支：
+                // 立刻改道账号密码，而不是把它当成"非法地址"。
+                if (power && (hostName.endsWith("weixin.qq.com") || hostName.endsWith("work.weixin.qq.com"))) {
+                    if (!powerLoggingIn && beginPowerLogin()) return true;
+                    String need = "学校认证要求微信环境，App 内无法完成；请先在「我的」登录学校账号并勾选记住密码";
+                    handler.post(() -> { if (v == web) finish(issueJson("login_required", need), need, true); });
+                    return true;
+                }
+                if (allowed(target)) return false;
+                String blocked = (target.getScheme() == null ? "" : target.getScheme() + "://")
+                        + (target.getHost() == null ? "" : target.getHost());
+                if (power && v == web) {
+                    handler.post(() -> {
+                        if (v == web) finish(null, "电费页面跳转到了无法打开的地址（" + blocked + "）", false);
+                    });
+                } else if (!school && v == web) {
                     handler.post(() -> {
                         
                         if (v == web) finish(null, learningStep + "时，官方页面跳转到了学习通站点之外。请重试。", false);
@@ -195,7 +283,12 @@ final class AccountSync {
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
                 if (v == web && request.isForMainFrame() && !expired()) {
-                    finish(null, school ? "无法连接学校，请检查网络后重试"
+                    String where = request.getUrl() == null ? "" : String.valueOf(request.getUrl().getHost());
+                    // 改道登录会主动中断当前页，WebView 会以"未知错误"（ERR_ABORTED）回调，
+                    // 这不是网络故障。
+                    if (power && powerLoggingIn && error.getErrorCode() == WebViewClient.ERROR_UNKNOWN) return;
+                    finish(null, power ? "无法连接电费服务（" + where + "，" + networkErrorText(error.getErrorCode()) + "）"
+                            : school ? "无法连接学校，请检查网络后重试"
 
                             : learningStep + "时" + learningNetworkError(error.getErrorCode()) + "，请重试", false);
                 }
@@ -203,7 +296,13 @@ final class AccountSync {
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest request, WebResourceResponse response) {
                 if (v == web && request.isForMainFrame() && !expired()) {
                     int status = response.getStatusCode();
-                    if (!school && status == 401) {
+                    if (power) {
+                        // 自动登录阶段停留的页面与电费无关，不据此判定失败。
+                        if (powerLoggingIn) { schedule(); return; }
+                        finish(null, status == 403
+                                ? "电费页面拒绝了本次访问（HTTP 403），请稍后重试"
+                                : "电费页面加载失败（HTTP " + status + "）", false);
+                    } else if (!school && status == 401) {
                         handler.post(() -> { if (v == web && !restartForLearningAuth())
                             finish(null, "学习通要求重新登录（HTTP 401）", true); });
                     } else {
@@ -215,12 +314,15 @@ final class AccountSync {
                 if (v == web) {
                     android.util.Log.w("NYNU", detail.didCrash() ? "Sync WebView renderer crashed" : "Sync WebView renderer exited");
                     releaseForRecovery();
-                    host.syncRendererGone(AccountSync.this, kind, (school ? "教务" : "学习通") + "页面已中断，请重试");
+                    host.syncRendererGone(AccountSync.this, kind, (power ? "电费" : school ? "教务" : "学习通") + "页面已中断，请重试");
                 }
                 return true;
             }
         });
-        if (school) {
+        if (power) {
+            deadline = SystemClock.elapsedRealtime() + POWER_LIMIT;
+            web.loadUrl(POWER_ENTRY);
+        } else if (school) {
             deadline = loginStarted + 120_000;
             Runnable enter = () -> { if (!expired()) web.loadUrl("https://vpn.nynu.edu.cn/"); };
             if (password.isEmpty()) enter.run();
@@ -230,6 +332,20 @@ final class AccountSync {
             web.loadUrl(LEARNING_HOME);
         }
         armWatchdog();
+    }
+
+    private static String networkErrorText(int errorCode) {
+        switch (errorCode) {
+            case WebViewClient.ERROR_HOST_LOOKUP: return "域名解析失败";
+            case WebViewClient.ERROR_CONNECT: return "连接被拒绝";
+            case WebViewClient.ERROR_TIMEOUT: return "连接超时";
+            case WebViewClient.ERROR_FAILED_SSL_HANDSHAKE: return "HTTPS 握手失败";
+            case WebViewClient.ERROR_UNSUPPORTED_SCHEME: return "不支持的协议";
+            case WebViewClient.ERROR_REDIRECT_LOOP: return "重定向循环";
+            case WebViewClient.ERROR_IO: return "读写中断";
+            case WebViewClient.ERROR_UNKNOWN: return "网络中断";
+            default: return "网络错误 " + errorCode;
+        }
     }
 
     private static String learningNetworkError(int errorCode) {
@@ -264,7 +380,16 @@ final class AccountSync {
     private void describeLearningStep(String step) {
         if (step.equals(learningStep)) return;
         learningStep = step;
-        host.syncStep(step);
+        reportLearningStep();
+    }
+
+    private void reportLearningStep() {
+        String detail = learningStep;
+        if (fullCourseScan && courses != null) {
+            detail += " · 成功 " + fullCompleted + " 门 · 已跳过 " + fullSkipped + " 门";
+            if (!fullLastIssue.isEmpty()) detail += " · 最近跳过：" + fullLastIssue;
+        }
+        host.syncStep(detail);
     }
 
     private void advanceLearningStep(String step) {
@@ -288,10 +413,20 @@ final class AccountSync {
         long due = nextDeadline();
         if (due == 0 || SystemClock.elapsedRealtime() < due) return false;
         String issue;
-        if (school) issue = "同步超时，请稍后重试";
+        if (power) issue = powerLoggingIn
+                ? "自动登录未完成，请手动登录学校账号后重试" : "电费查询超时，请稍后重试";
+        else if (school) issue = "同步超时，请稍后重试";
         else if (isVerifying()) issue = "学习通验证超时，请重新登录";
         else if (readingHomework && due == deadline) issue = "学习通同步已达总时限，停在：" + learningStep;
         else issue = learningStep + "超时，请重试";
+        if (!school && !power && fullCourseScan && readingHomework && !isVerifying() && courses != null) {
+            if (due == deadline) {
+                if (fullCompleted > 0) finishHomework(true, issue);
+                else finish(null, issue, false);
+                return true;
+            }
+            if (skipFullCourse(issue)) return true;
+        }
         finish(null, issue, false);
         return true;
     }
@@ -315,11 +450,16 @@ final class AccountSync {
     private void read() {
         if (expired() || web.getUrl() == null) return;
         Uri u = Uri.parse(web.getUrl());
-        if (!allowed(u)) { finish(null,"官方服务暂不可用",false); return; }
+        if (!allowed(u)) {
+            powerLog("blocked " + u);
+            finish(null, power ? "官方服务暂不可用（" + u.getScheme() + "://" + u.getHost() + "）" : "官方服务暂不可用", false);
+            return;
+        }
         int current = generation;
-        if (!readingHomework && !schoolAuthenticated) host.syncStage("login");
-        String path = u.getPath() == null ? "" : u.getPath();
-        if (!school) {
+        if (!power && !readingHomework && !schoolAuthenticated) host.syncStage("login");
+        String path = u.getPath() == null ? "" : u.getPath();        if (power) {
+            readPowerPage(u, path, current);
+        } else if (!school) {
             readLearningPage(u, path, current);
         } else if (path.endsWith("/authserver/login")) {
             authenticate(current);
@@ -408,9 +548,14 @@ final class AccountSync {
                     deadline = SystemClock.elapsedRealtime() + HOMEWORK_LIMIT;
                     armWatchdog();
                 }
+                String waiting = result.optString("waiting");
+                if (courses != null && course != null && ("entry".equals(waiting) || "list".equals(waiting))) {
+                    describeLearningStep(courseStep("entry".equals(waiting) ? "等待课程页出现作业入口" : "作业页已打开，等待读取列表"));
+                }
                 work(result);
             } catch (Exception e) {
-                finish(null, learningStep + "时无法解析学习通页面", false);
+                String issue = learningStep + "时无法解析学习通页面";
+                if (!skipFullCourse(issue)) finish(null, issue, false);
             }
         });
     }
@@ -425,6 +570,10 @@ final class AccountSync {
         skippedNames = new JSONArray();
         courseCatalog = new JSONArray();
         tasks.clear();
+        fullCourseTasks.clear();
+        fullCheckedIds.clear();
+        fullCompleted = fullSkipped = 0;
+        fullFirstIssue = fullLastIssue = "";
         learningStepDeadline = 0;
         deadline = SystemClock.elapsedRealtime() + LOGIN_LIMIT;
         describeLearningStep("学习通会话已失效，打开官方登录页");
@@ -582,6 +731,7 @@ final class AccountSync {
     }
     private void open(String url) {
         if (!allowed(Uri.parse(url))) { finish(null,"学习通链接无效",false); return; }
+        handler.removeCallbacks(poll);
         generation++;
         web.loadUrl(url);
     }
@@ -593,7 +743,8 @@ final class AccountSync {
 
     private void work(JSONObject result) throws Exception {
         if (result.has("error")) {
-            finish(null, result.getString("error"), false);
+            String issue = result.getString("error");
+            if (!skipFullCourse(issue)) finish(null, issue, false);
             return;
         }
         if (result.has("open")) {
@@ -613,6 +764,7 @@ final class AccountSync {
                 return;
             }
             courses = selectHomeworkCourses(listed);
+            if (inboxCourses != null) courses = selectInboxCourses(courses);
         } else if (courses != null && result.has("pending")) {
             JSONArray rows = result.getJSONArray("pending");
             for (int i=0;i<rows.length();i++) {
@@ -623,7 +775,7 @@ final class AccountSync {
                 String courseId = courseId(course);
                 row.put("courseId",courseId);
                 if (chosenCourses != null && chosenCourses.contains(courseId)) row.put("manuallySelected",true);
-                tasks.put(key,row);
+                (fullCourseScan ? fullCourseTasks : tasks).put(key,row);
             }
             if (result.optBoolean("more")) {
                 previous = result.getInt("index");
@@ -632,26 +784,77 @@ final class AccountSync {
                 web.evaluateJavascript("(()=>{const next=document.querySelector('#page .xl-nextPage:not(.xl-disabled)');"
                         + "if(!next)return false;next.click();return true;})()", v -> {
                     if (current != generation || expired()) return;
-                    if ("false".equals(v)) finish(null, learningStep + "时未找到下一页按钮", false);
-                    else schedule();
+                    if ("false".equals(v)) {
+                        String issue = learningStep + "时未找到下一页按钮";
+                        if (!skipFullCourse(issue)) finish(null, issue, false);
+                    } else schedule();
                 });
                 return;
+            }
+            if (fullCourseScan) {
+                tasks.putAll(fullCourseTasks);
+                fullCourseTasks.clear();
+                String id = courseId(course);
+                if (validCourseId(id)) fullCheckedIds.add(id);
+                fullCompleted++;
             }
         } else {
             schedule();
             return;
         }
-        if (position == courses.length()) {
+        nextHomeworkCourse();
+    }
+
+    private boolean skipFullCourse(String issue) {
+        if (!fullCourseScan || !readingHomework || courses == null || course == null) return false;
+        if (fullFirstIssue.isEmpty()) fullFirstIssue = issue;
+        fullLastIssue = issue;
+        fullSkipped++;
+        fullCourseTasks.clear();
+        nextHomeworkCourse();
+        return true;
+    }
+
+    private void nextHomeworkCourse() {
+        if (position >= courses.length()) {
+            if (fullCourseScan) {
+                learningStep = "全量查找结束";
+                reportLearningStep();
+            }
+            if (fullCourseScan && fullCompleted == 0 && !fullFirstIssue.isEmpty()) {
+                finish(null, "未能读取任何课程：" + fullFirstIssue, false);
+            } else finishHomework(fullCourseScan && fullCompleted < courses.length(), fullFirstIssue);
+            return;
+        }
+        course = courses.optJSONObject(position++);
+        previous = 0;
+        advanceLearningStep(courseStep("打开课程作业入口"));
+        open(course.optString("url"));
+    }
+
+    private void finishHomework(boolean incomplete, String partialIssue) {
+        try {
+            JSONArray checkedIds = new JSONArray();
+            if (fullCourseScan) {
+                for (String id : fullCheckedIds) checkedIds.put(id);
+            } else {
+                for (int i = 0; i < courses.length(); i++) {
+                    String id = courseId(courses.getJSONObject(i));
+                    if (validCourseId(id)) checkedIds.put(id);
+                }
+            }
             finish(new JSONObject().put("items",new JSONArray(tasks.values()))
-                    .put("synced",System.currentTimeMillis()).put("scanned",courses.length())
+                    .put("synced",System.currentTimeMillis()).put("scanned",fullCourseScan ? fullCompleted : courses.length())
                     .put("total",availableCourses).put("skippedNames",skippedNames)
+                    .put("checkedCourseIds",checkedIds)
+                    .put("inboxTargeted",inboxCourses != null)
                     .put("manualSelection",chosenCourses != null && !fullCourseScan)
+                    .put("fullSkipped",fullSkipped)
+                    .put("partialFullScan",incomplete)
+                    .put("partialIssue",incomplete ? partialIssue : "")
                     .put("courseCatalog",chosenCourses != null ? courseCatalog : null),"",false);
-        } else {
-            course = courses.getJSONObject(position++);
-            previous = 0;
-            advanceLearningStep(courseStep("打开课程作业入口"));
-            open(course.getString("url"));
+        } catch (Exception e) {
+            finish(null,"无法保存作业同步结果，已保留上次数据",false);
         }
     }
     private static boolean validCourseId(String value) {
@@ -687,9 +890,45 @@ final class AccountSync {
         return out;
     }
 
+    private static String normalizeCourseName(String name) {
+        return java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC)
+                .replaceAll("[\\\\s\\\\p{Z}]+", "");
+    }
+
+    private JSONArray selectInboxCourses(JSONArray candidates) throws Exception {
+        java.util.Map<String, JSONObject> byName = new java.util.LinkedHashMap<>();
+        Set<String> ambiguous = new HashSet<>();
+        for (int i = 0; i < candidates.length(); i++) {
+            JSONObject entry = candidates.getJSONObject(i);
+            String name = normalizeCourseName(entry.optString("name"));
+            if (!inboxCourses.contains(name) || !validCourseId(courseId(entry))) continue;
+            JSONObject previous = byName.putIfAbsent(name, entry);
+            if (previous != null && !courseId(previous).equals(courseId(entry))) ambiguous.add(name);
+        }
+        JSONArray matches = new JSONArray();
+        for (java.util.Map.Entry<String, JSONObject> item : byName.entrySet()) {
+            if (!ambiguous.contains(item.getKey())) matches.put(item.getValue());
+        }
+        return matches;
+    }
+
     private JSONArray selectHomeworkCourses(JSONArray list) throws Exception {
         availableCourses = list.length();
-        if (fullCourseScan) return list;
+        if (fullCourseScan) {
+            // Full scans keep every course, but spend the time budget on this term first.
+            JSONArray ordered = new JSONArray();
+            ArrayList<JSONObject> first = new ArrayList<>(), currentTerm = new ArrayList<>(), other = new ArrayList<>();
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.getJSONObject(i);
+                if (chosenCourses != null && chosenCourses.contains(courseId(item))) first.add(item);
+                else if (homeworkScope != null && homeworkScope.matches(item.optString("name"), item.optString("starts"))) currentTerm.add(item);
+                else other.add(item);
+            }
+            for (JSONObject item : first) ordered.put(item);
+            for (JSONObject item : currentTerm) ordered.put(item);
+            for (JSONObject item : other) ordered.put(item);
+            return ordered;
+        }
         if (chosenCourses != null) {
             JSONArray selected = new JSONArray();
             Set<String> seen = new HashSet<>();
@@ -718,8 +957,144 @@ final class AccountSync {
         return selected;
     }
 
+    /**
+     * The power site only renders once CAS has already signed in, so reaching the
+     * sign-in page here means the caller has no usable school session.
+     */
+    private void readPowerPage(Uri u, String path, int current) {
+        String full = u.toString();
+        if (!full.equals(powerLastUrl)) { powerLastUrl = full; powerLog("page " + full); }
+        String site = u.getHost();
+        if ("authserver.nynu.edu.cn".equals(site)) {
+            if (maintainPowerLogin(current)) return;
+            String need = "请先在「我的」登录学校账号并勾选记住密码，电费才能自动查询";
+            finish(issueJson("login_required", need), need, true);
+            return;
+        }
+        if (!"dk.nynu.edu.cn".equals(site) || !path.endsWith("/member/power")) {
+            schedule();
+            return;
+        }
+        if (!powerInjected) {
+            powerInjected = true;
+            web.evaluateJavascript("window.__nynuPower=null;(" + powerReader + ")(" + powerParams + ")"
+                    + ".then(function(v){window.__nynuPower=v})"
+                    + ".catch(function(){window.__nynuPower={code:'upstream',error:'读取电费失败'}});void 0",
+                    value -> { if (current == generation) schedule(); });
+            return;
+        }
+        web.evaluateJavascript("window.__nynuPower", value -> {
+            if (current != generation || expired()) return;
+            if (value == null || "null".equals(value) || "undefined".equals(value)) { schedule(); return; }
+            try {
+                JSONObject data = new JSONObject(value);
+                String code = data.optString("code");
+                if (code.isEmpty()) finish(data, "", false);
+                else finish(data, data.optString("error", "读取电费失败"), "login_required".equals(code));
+            } catch (Exception error) {
+                finish(null, "电费数据格式异常", false);
+            }
+        });
+    }
+
+    private static JSONObject issueJson(String code, String message) {
+        try { return new JSONObject().put("code", code).put("error", message); }
+        catch (Exception ignored) { return null; }
+    }
+
+    private static boolean hasSchoolTicket() {
+        CookieManager cookies = CookieManager.getInstance();
+        // CASTGC 的 Path 是 /authserver，用站点根路径查不到它。
+        for (String url : new String[]{"https://authserver.nynu.edu.cn/authserver/",
+                "https://authserver.nynu.edu.cn/"}) {
+            String value = cookies.getCookie(url);
+            if (value != null && value.contains("CASTGC=")) return true;
+        }
+        return false;
+    }
+
+    /**
+     * The power site rejects anything that is not WeChat, but the sign-in page only
+     * renders the password form for an ordinary browser. Saved credentials are
+     * therefore used with the desktop agent first, then the WeChat agent is
+     * restored once the CAS ticket exists.
+     */
+    private boolean maintainPowerLogin(int current) {
+        if (!powerLoggingIn) {
+            // 正常回跳途中会短暂经过认证页，已有票据时等它自己完成即可。
+            if (hasSchoolTicket()) { schedule(); return true; }
+            return beginPowerLogin();
+        }
+        if (hasSchoolTicket()) {
+            if (powerLoggingIn) { goToPowerPage(); return true; }
+            schedule(); return true;
+        }
+        if (submitted == 0) {
+            submitPowerCredentials(current);
+            return true;
+        }
+        schedule();
+        return true;
+    }
+
+    /** 票据到手后立刻切回微信 UA 回电费页，不跟随认证服务器的后续跳转。 */
+    private void goToPowerPage() {
+        if (!powerLoggingIn) return;
+        powerLoggingIn = false;
+        submitted = 0;
+        powerSubmitTries = 0;
+        powerLog("ticket ready → back to power page");
+        web.getSettings().setUserAgentString(POWER_UA);
+        final WebView loading = web;
+        handler.post(() -> { if (web == loading) loading.loadUrl(POWER_ENTRY); });
+    }
+
+    /** 用本地保存的学校凭据换一张 CAS 票据；返回 false 表示没有可用凭据。 */
+    private boolean beginPowerLogin() {
+        if (powerLoggingIn) return true;
+        if (powerAuthTried) return false;
+        powerAuthTried = true;
+        if ((host.schoolVault().status() & 2) == 0) return false;
+        String[] pair = host.schoolVault().read();
+        if (pair == null) return false;
+        account = pair[0];
+        password = pair[1];
+        java.util.Arrays.fill(pair, null);
+        if (account.isEmpty() || password.isEmpty()) return false;
+        powerLoggingIn = true;
+        deadline = SystemClock.elapsedRealtime() + POWER_LOGIN_LIMIT;
+        armWatchdog();
+        web.getSettings().setUserAgentString(DESKTOP_UA);
+        // 不要在导航回调里直接再次 loadUrl，放到下一轮消息里更稳。
+        final WebView loading = web;
+        handler.post(() -> { if (web == loading) loading.loadUrl(SCHOOL_LOGIN); });
+        return true;
+    }
+
+    private void submitPowerCredentials(int current) {
+        if (++powerSubmitTries > 3) {
+            finish(null, "自动登录未完成，请手动登录学校账号后重试", true);
+            return;
+        }
+        try {
+            JSONObject args = new JSONObject().put("kind", "account")
+                    .put("account", account).put("password", password);
+            web.evaluateJavascript("(" + submit + ")(" + args + ")", value -> {
+                if (expired()) return;
+                if ("true".equals(value)) {
+                    submitted = SystemClock.elapsedRealtime();
+                    account = password = "";
+                }
+                if (current == generation) schedule();
+            });
+        } catch (Exception error) {
+            finish(null, "无法连接认证服务", false);
+        }
+    }
+
     private void finish(JSONObject data, String issue, boolean auth) {
         if (web == null) return;
+        powerLog("finish " + (issue == null || issue.isEmpty() ? "ok" : issue));
         if (data != null && rememberResult != null) {
             try { data.put("remembered", rememberResult); } catch (Exception ignored) {}
         }
@@ -728,9 +1103,10 @@ final class AccountSync {
         if (data != null && data.toString().getBytes(StandardCharsets.UTF_8).length > 200000) {
             issue = "返回的数据过大"; data = null;
         }
-        if (data != null || (!school && readingHomework && !auth)) CookieManager.getInstance().flush();
+        if (data != null || power || (!school && readingHomework && !auth)) CookieManager.getInstance().flush();
         close();
-        host.syncComplete(data,issue,auth);
+        if (power) host.powerComplete(powerRequestId, data, issue);
+        else host.syncComplete(data,issue,auth);
     }
     String kind() { return kind; }
     void close() { disposeWebView(true); }

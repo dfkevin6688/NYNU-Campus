@@ -1,32 +1,24 @@
-# Android build artifacts and local tooling
+local.properties
 .gradle/
-.kotlin/
 .idea/
 **/build/
 *.iml
-/local.properties
-/.android/
+我的周课表.json
 
-# Build output, signing keys, environment secrets and personal data
-*.apk
-*.aab
-*.apks
+我的教学周课表.json
+我的教务学期课表.json
+__pycache__/
+/个人数据/
+/发布/
 *.jks
 *.keystore
 *.p12
-*.pfx
 *.pem
 *.key
-keystore.properties
-signing.properties
+*.apk
+*.sqlite3*
+update.json
 .env
 .env.*
-*.sqlite*
-*.db*
 *.log
-*.har
-*.csv
-/update.json
-*.zip
-/个人数据/
-/课表导出/
+*.docx

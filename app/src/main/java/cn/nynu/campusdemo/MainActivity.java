@@ -21,15 +21,99 @@ public class MainActivity extends Activity {
     private volatile AccountBridge mainBridge;
     private FrameLayout root;
     private AccountSync sync;
+    private LearningInbox learningInbox;
     private CampusNetwork network;
+    private LibraryApi library;
+    private LibrarySync librarySync;
+    private static final int LIBRARY_SYNC = 141;
+    private static final int LIBRARY_RENEW = 142;
+    private String libraryRequest = "";
+    private String libraryRenewRequest = "";
+    private WebView libraryScreen;
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == LIBRARY_RENEW && !libraryRenewRequest.isEmpty()) {
+            String renewId = libraryRenewRequest;
+            WebView renewOrigin = libraryScreen;
+            libraryRenewRequest = "";
+            libraryScreen = null;
+            if (renewOrigin == null || renewOrigin != screen || isDestroyed() || isFinishing()
+                    || !"file:///android_asset/index.html".equals(renewOrigin.getUrl())) return;
+            JSONObject renewValue = null;
+            if (resultCode == RESULT_OK && data != null) {
+                String payload = data.getStringExtra("libraryRenewResult");
+                try { if (payload != null && payload.length() <= 40000) renewValue = new JSONObject(payload); }
+                catch (org.json.JSONException ignored) { }
+            }
+            renewOrigin.evaluateJavascript("window.libraryPersonalRenewResult?.(" + JSONObject.quote(renewId) + ","
+                    + (renewValue == null ? "null" : renewValue.toString()) + ")", null);
+            return;
+        }
+        if (requestCode != LIBRARY_SYNC || libraryRequest.isEmpty()) return;
+        String id = libraryRequest;
+        WebView origin = libraryScreen;
+        libraryRequest = "";
+        libraryScreen = null;
+        if (origin == null || origin != screen || isDestroyed() || isFinishing()
+                || !"file:///android_asset/index.html".equals(origin.getUrl())) return;
+        JSONObject snapshot = null;
+        if (resultCode == RESULT_OK && data != null && id.equals(data.getStringExtra("libraryRequest"))) {
+            String payload = data.getStringExtra("librarySnapshot");
+            try { if (payload != null && payload.length() <= 80000) snapshot = new JSONObject(payload); }
+            catch (org.json.JSONException ignored) { }
+        }
+        String response = snapshot == null ? "null,true" : snapshot.toString() + ",null";
+        if (resultCode == RESULT_CANCELED && data != null && id.equals(data.getStringExtra("libraryRequest"))) {
+            String issue = data.getStringExtra("libraryIssue");
+            response = "null," + JSONObject.quote(issue == null ? "cancelled" : issue);
+        }
+        origin.evaluateJavascript("window.libraryPersonalResult?.(" + JSONObject.quote(id) + "," + response + ")", null);
+    }
     private LearningVault learningVault, schoolVault;
     LearningVault learningVault() { return learningVault; }
     LearningVault schoolVault() { return schoolVault; }
     private boolean clearingSession;
     private String interruptedSync = "";
+    private volatile String powerRequest = "";
     private long lastRendererRecovery = -1;
     private volatile boolean restoringRenderer;
+    // Opening time is transient; the six-hour baseline lives in the successful sync snapshot.
+    private long foregroundOpenedAt;
+    private boolean foregroundSweepClaimed;
+
+    private synchronized void markHomeworkForeground(long openedAt) {
+        foregroundOpenedAt = openedAt;
+        foregroundSweepClaimed = false;
+    }
+
+    private synchronized long homeworkForegroundTime() {
+        return foregroundSweepClaimed ? 0 : foregroundOpenedAt;
+    }
+
+    private synchronized boolean claimHomeworkSweep(long openedAt) {
+        if (openedAt <= 0 || openedAt != foregroundOpenedAt || foregroundSweepClaimed) return false;
+        foregroundSweepClaimed = true;
+        return true;
+    }
+
     public final class AccountBridge {
+        @JavascriptInterface public long homeworkForegroundOpenedAt() { return homeworkForegroundTime(); }
+        @JavascriptInterface public boolean claimHomeworkSweepForOpen(long openedAt) {
+            return claimHomeworkSweep(openedAt);
+        }
+        @JavascriptInterface public void checkLearningInbox() {
+            runOnUiThread(() -> {
+                if (screen == null || !"file:///android_asset/index.html".equals(screen.getUrl()) || isFinishing()) return;
+                final WebView origin = screen;
+                if (learningInbox == null) learningInbox = new LearningInbox(MainActivity.this, root);
+                learningInbox.read(data -> {
+                    if (screen == origin && !isDestroyed() && !isFinishing()) {
+                        origin.evaluateJavascript("window.learningInboxResult?.(" + data + ")", null);
+                    }
+                });
+            });
+        }
         @JavascriptInterface public boolean restoringAfterRendererExit() { return restoringRenderer; }
         @JavascriptInterface public boolean systemDark() {
             return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
@@ -71,6 +155,18 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void cancelStatistics() { runOnUiThread(() -> network.cancelStats()); }
+
+        @JavascriptInterface public void pinScheduleWidget(String kind) {
+            runOnUiThread(() -> {
+                if (mainBridge != this || isDestroyed() || screen == null ||
+                        !"file:///android_asset/index.html".equals(screen.getUrl())) return;
+                try {
+                    if (CampusWidget.requestPin(MainActivity.this, kind)) return;
+                } catch (IllegalStateException | IllegalArgumentException | SecurityException ignored) {}
+                android.widget.Toast.makeText(MainActivity.this,
+                        "请长按桌面空白处，在小组件列表中选择南师一览", android.widget.Toast.LENGTH_LONG).show();
+            });
+        }
 
         @JavascriptInterface public void saveWidgets(String snapshot) {
             runOnUiThread(() -> {
@@ -135,6 +231,87 @@ public class MainActivity extends Activity {
             });
         }
 
+        @JavascriptInterface public void powerQuery(String id, String mode, String params) {
+            runOnUiThread(() -> {
+                if (isDestroyed() || screen == null
+                        || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
+                if (id == null || id.isEmpty() || id.length() > 64) return;
+                // The identifier is echoed back verbatim, so a malformed request must be
+                // answered instead of dropped: a silent return leaves the page waiting.
+                if (!id.matches("[A-Za-z0-9_-]{1,64}") || params == null || params.length() > 4096
+                        || (!"areas".equals(mode) && !"rooms".equals(mode) && !"read".equals(mode))) {
+                    powerComplete(id, powerIssue("upstream", "查询请求无效"), "查询请求无效");
+                    return;
+                }
+                if (sync != null || clearingSession) {
+                    powerComplete(id, powerIssue("busy", "正在同步其他数据，请稍后"), "正在同步其他数据，请稍后");
+                    return;
+                }
+                try {
+                    powerRequest = id;
+                    sync = new AccountSync(MainActivity.this, root, "power", "", "",
+                            SystemClock.elapsedRealtime(), "", false, false, mode, params, id);
+                    sync.start();
+                } catch (Exception error) {
+                    sync = null;
+                    powerComplete(id, powerIssue("upstream", "暂时无法查询电费"), "暂时无法查询电费");
+                }
+            });
+        }
+
+        @JavascriptInterface public void libraryPersonalSync(String id) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) return;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || screen == null || librarySync != null) return;
+                try {
+                    librarySync = new LibrarySync(MainActivity.this, root, id, "", false);
+                    librarySync.start();
+                } catch (Exception error) {
+                    librarySync = null;
+                    librarySilentResult(id, false, null, "response");
+                }
+            });
+        }
+
+        @JavascriptInterface public void libraryPersonalRenew(String id, String idsJson) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}") || idsJson == null || idsJson.length() > 4096) return;
+            org.json.JSONArray parsed;
+            try { parsed = new org.json.JSONArray(idsJson); } catch (org.json.JSONException error) { return; }
+            int count = parsed.length();
+            if (count < 1 || count > 20) return;
+            for (int i = 0; i < count; i++) {
+                Object value = parsed.opt(i);
+                if (!(value instanceof String) || ((String) value).isEmpty() || ((String) value).length() > 128) return;
+            }
+            final String ids = parsed.toString();
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || screen == null || librarySync != null) return;
+                try {
+                    librarySync = new LibrarySync(MainActivity.this, root, id, ids, true);
+                    librarySync.start();
+                } catch (Exception error) {
+                    librarySync = null;
+                    librarySilentResult(id, true, null, "response");
+                }
+            });
+        }
+
+        @JavascriptInterface public void verifyLibraryLogin() {
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || screen == null
+                        || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
+                startActivity(new Intent(MainActivity.this, LibraryLoginActivity.class));
+            });
+        }
+
+        @JavascriptInterface public void libraryCall(String id, String op, String params) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}")) return;
+            if (!"search".equals(op) && !"items".equals(op) && !"dict".equals(op) && !"covers".equals(op)) return;
+            if (params != null && params.length() > 8192) return;
+            LibraryApi api = library;
+            if (api != null) api.call(id, op, params);
+        }
+
         @JavascriptInterface public void logout(String scope) {
             runOnUiThread(() -> {
                 if (!(screen != null && "file:///android_asset/index.html".equals(screen.getUrl())) || sync != null || clearingSession) return;
@@ -173,6 +350,62 @@ public class MainActivity extends Activity {
             }
         });
     }
+    void librarySilentResult(String id, boolean renew, JSONObject data, String issue) {
+        if (librarySync != null) librarySync.close();
+        librarySync = null;
+        runOnUiThread(() -> {
+            if (screen == null || isDestroyed() || isFinishing()) return;
+            if (renew) {
+                screen.evaluateJavascript("window.libraryPersonalRenewResult?.(" + JSONObject.quote(id) + ","
+                        + (data == null ? "null" : data.toString()) + ")", null);
+                return;
+            }
+            String message = "";
+            if (data == null) {
+                String code = issue == null ? "" : issue;
+                if ("login".equals(code)) message = "图书馆登录已过期，请点「登录图书馆」重新登录";
+                else if ("timeout".equals(code)) message = "图书馆响应超时，请稍后重试";
+                else if ("network".equals(code)) message = "无法连接图书馆，请检查网络";
+                else message = "未能读取馆藏数据，请稍后重试";
+            }
+            // 成功时第三个参数必须是 null：前端用 typeof error === "string" 判断失败，
+            // 传空字符串会被当成出错。
+            screen.evaluateJavascript("window.libraryPersonalResult?.(" + JSONObject.quote(id) + ","
+                    + (data == null ? "null" : data.toString()) + ","
+                    + (data == null ? JSONObject.quote(message) : "null") + ")", null);
+        });
+    }
+
+    void libraryResult(String id, JSONObject data, String issue) {        runOnUiThread(() -> {
+            if (id == null || id.isEmpty()) return;
+            if (screen == null || isDestroyed() || isFinishing()) return;
+            screen.evaluateJavascript("window.libraryResult && window.libraryResult(" + JSONObject.quote(id) + ","
+                    + (data == null ? "null" : data.toString()) + ","
+                    + JSONObject.quote(issue == null ? "" : issue) + ")", null);
+        });
+    }
+
+    private static JSONObject powerIssue(String code, String message) {
+        try { return new JSONObject().put("code", code).put("error", message); }
+        catch (Exception ignored) { return new JSONObject(); }
+    }
+
+    void powerComplete(String id, JSONObject data, String issue) {
+        runOnUiThread(() -> {
+            if (id == null || id.isEmpty()) return;
+            // Only the request that actually started a sync may release it; a "busy"
+            // reply belongs to someone else's sync and must not clear that reference.
+            if (id.equals(powerRequest)) {
+                powerRequest = "";
+                sync = null;
+            }
+            if (screen == null || isDestroyed() || isFinishing()) return;
+            screen.evaluateJavascript("window.powerResult(" + JSONObject.quote(id) + ","
+                    + (data == null ? "null" : data.toString()) + ","
+                    + JSONObject.quote(issue == null ? "" : issue) + ")", null);
+        });
+    }
+
     void syncComplete(JSONObject data, String issue, boolean auth) {
         sync = null;
         if (screen == null || isDestroyed() || isFinishing()) return;
@@ -195,6 +428,16 @@ public class MainActivity extends Activity {
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
         refreshSystemTheme();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        markHomeworkForeground(System.currentTimeMillis());
+    }
+
+    @Override protected void onStop() {
+        markHomeworkForeground(0);
+        super.onStop();
     }
 
     @Override protected void onResume() {
@@ -227,8 +470,12 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
         applyBarTheme(getPreferences(MODE_PRIVATE).getBoolean("lightBars", true));
         network = new CampusNetwork(this);
+        library = new LibraryApi(this);
         learningVault = new LearningVault(this);
         schoolVault = new LearningVault(this, "school");
         root = new FrameLayout(this);
@@ -239,6 +486,12 @@ public class MainActivity extends Activity {
     void syncRendererGone(AccountSync sender, String kind, String message) {
         if (sync != sender) return;
         interruptedSync = kind;
+        if ("power".equals(kind)) {
+            String id = powerRequest;
+            sync = null;
+            powerComplete(id, powerIssue("upstream", message), message);
+            return;
+        }
         syncComplete(null, message, false);
         // The main view's callback might follow this one for a shared renderer.
         root.postDelayed(() -> {
@@ -319,9 +572,9 @@ public class MainActivity extends Activity {
     }
 
     private void openWidgetIntent(Intent intent) {
-        if (screen == null || intent == null || !"cn.nynu.campusdemo.OPEN_WIDGET".equals(intent.getAction())) return;
+        if (screen == null || intent == null || !CampusWidget.OPEN.equals(intent.getAction())) return;
         String page = intent.getStringExtra("page");
-        if (!"tasks".equals(page) && !"grid".equals(page)) return;
+        if (!"home".equals(page) && !"grid".equals(page)) return;
         screen.evaluateJavascript("typeof window.openWidgetPage === 'function' && (window.openWidgetPage("
                 + JSONObject.quote(page) + "),true)", result -> {
             if ("true".equals(result)) intent.setAction(Intent.ACTION_MAIN);
@@ -329,9 +582,12 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (learningInbox != null) learningInbox.close();
         mainBridge = null;
         if (sync != null) sync.close();
+        if (librarySync != null) librarySync.close();
         network.close();
+        if (library != null) library.close();
         if (screen != null) {
             WebView old = screen;
             screen = null;

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  默认禁止明文 HTTP。唯一例外是馆方的 CAS 回跳地址 lsp-s.chaoxing.com：
+  该服务只接受 http://lsp-s.chaoxing.com/login_auth/cas/nysfxy/index 作为 service，
+  不接受 https 形式，因此这一跳的票据只能走明文。
+  学校账号密码与图书馆页面本身仍然全程 HTTPS。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">lsp-s.chaoxing.com</domain>
+    </domain-config>
+</network-security-config>

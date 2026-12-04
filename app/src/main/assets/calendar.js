@@ -4,7 +4,7 @@ const DAY = 86400000;
 function dayNumber(iso) {
   return Date.parse(iso.slice(0, 10) + "T00:00:00Z") / DAY;
 }
-const campusDate = () => new Date();
+const campusDate = () => window.campusPreviewTime ? new Date(window.campusPreviewTime) : new Date();
 function zhDate(d = campusDate()) {
   return new Intl.DateTimeFormat("sv-SE", {
     timeZone: "Asia/Shanghai",
