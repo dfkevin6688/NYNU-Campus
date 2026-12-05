@@ -12,6 +12,12 @@ let preparedTrack = null;
 let preparedPages = new Map();
 
 function adjacentSwipePage(direction) {
+  if (tab === "cats") {
+    const order = ["campus", "all", "adopted", "missing", "pending"];
+    const target = order[order.indexOf(stateFilterForSwipe()) + direction];
+    if (!target) return null;
+    return {action:"cat-filter-" + target, html:catListContent(target)};
+  }
   if (tab === "grid") {
     if (!canFlip(direction)) return null;
     return {action:direction > 0 ? "next" : "prev", html:scheduleGrid(week + direction, null).html};
@@ -24,9 +30,13 @@ function adjacentSwipePage(direction) {
 }
 
 function swipeFilterPage(action) {
+  if (tab === "cats") return {action, html:catListContent(action.slice("cat-filter-".length))};
   const html = tab === "tasks" ? taskContent(action.slice("filter-".length)) :
     gradeContent(action.slice("grade-filter-".length));
   return {action, html};
+}
+function stateFilterForSwipe() {
+  return typeof catStateFilter === "function" ? catStateFilter() : "campus";
 }
 
 function swipeViewport(content, scoped = false, extraClass = "") {
@@ -36,9 +46,9 @@ function swipeViewport(content, scoped = false, extraClass = "") {
 function pillOffset(index) {
   return "translate3d(calc(" + (index * 100) + "% + " + (index * 2) + "px), 0, 0)";
 }
-function swipeFilters(filters, active, prefix) {
+function swipeFilters(filters, active, prefix, extraClass = "") {
   const selected = filters.findIndex(([id]) => id === active);
-  return '<div class="filters swipe-filters" style="--filters:' + filters.length + '">' +
+  return '<div class="filters swipe-filters ' + extraClass + '" style="--filters:' + filters.length + '">' +
     '<span class="swipe-pill" aria-hidden="true" style="transform:' + pillOffset(selected) + '"></span>' +
     filters.map(([id, label]) => '<button aria-pressed="' + (id === active) +
       '" data-act="' + prefix + id + '">' + label + '</button>').join("") + '</div>';
@@ -112,7 +122,8 @@ function updateSwipeFrame(drag) {
 }
 
 function applySwipeFilter(action) {
-  if (tab === "grades") gradeFilter = action.slice("grade-filter-".length);
+  if (tab === "cats") setCatFilter(action.slice("cat-filter-".length));
+  else if (tab === "grades") gradeFilter = action.slice("grade-filter-".length);
   else taskFilter = action.slice("filter-".length);
 }
 

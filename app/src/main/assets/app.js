@@ -10,6 +10,7 @@ const paths = {
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 4-1 6-2 8h16c-1-2-2-4-2-8Zm-8 12a2 2 0 0 0 4 0"/>',
   profile:
     '<circle cx="12" cy="8" r="3.6"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
+  cats: '<circle cx="5" cy="9" r="1.7"/><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="19" cy="9" r="1.7"/><path d="M5 15a7 7 0 0 0 14 0c0-3-3-6-7-6s-7 3-7 6Z"/>',
   home: '<path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-6h6v6"/>',
   grid: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-12 3v5m6-5v5"/>',
   tasks:
@@ -40,6 +41,7 @@ function setFoldExpanded(button, body, open) {
 const tabs = [
   ["home", "今天"],
   ["grid", "课表"],
+  ["cats", "咪咪"],
   ["tasks", "待办"],
   ["profile", "我的"],
 ];
@@ -2390,7 +2392,7 @@ function render() {
   document.body.classList.toggle("school-login-screen", tab === "schoolLogin");
   const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage, water: water.page, ujing: ujing.page,
     power: dormPower.page, library: library.page, libraryDetail: library.detailPage, libraryPersonal: libraryPersonal.page,
-    trajectory: trajectory.page, curriculum: curriculum.page };
+    trajectory: trajectory.page, curriculum: curriculum.page, cats: catsPage };
   const dockTab = tab === "exams" ? "grid" : tab;
   const selectedTab = tabs.some(([name]) => name === dockTab) ? dockTab : "home";
   const main = $("main");
@@ -2545,6 +2547,8 @@ function schoolLoginPage() {
     (nativeApp ? '<label class="setting-row profile-row profile-toggle remember-learning"><span>记住密码（加密保存在本机）</span>' +
       '<input name="rememberLearning" type="checkbox" role="switch"' + (saved & 5 ? " checked" : "") + '></label>' : "") +
     '<button type="submit" class="account-submit"' + (disabled ? " disabled" : "") + '>登录并刷新校园数据</button></form>' +
+    '<button type="button" class="cat-browse-login" data-act="cat-browse">只看咪咪</button>' +
+    '<p class="cat-browse-hint">不登录也可以浏览校园猫档案</p>' +
     (nativeApp && (saved & 1) ? '<button type="button" class="tinybtn" data-act="school-page-saved"' +
       (disabled ? " disabled" : "") + '>使用已保存的密码</button>' : "") + summary +
     '<p class="foot">登录后刷新课表、考试安排和教务成绩；已设置宿舍时也更新电量。</p></section>';
@@ -3036,6 +3040,7 @@ async function removeSchoolAccount(index) {
   } catch { notice("无法移除本机记录，请重试"); }
 }
 function act(a) {
+  if (a.startsWith("cat-")) { cats.action(a); return; }
   if (a === "go-curriculum" && tab === "home") {
     curriculum.reset();
     got("curriculum");
@@ -3479,6 +3484,9 @@ window.dismissOrHome = () => {
     return true;
   }
   if (tab === "schoolLogin") return schoolLoginFlow.busy;
+  if (tab === "cats") {
+    if (window.cats?.back?.()) return true;
+  }
   if (tab === "libraryDetail") {
     library.backFromDetail();
     return true;

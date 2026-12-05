@@ -192,6 +192,28 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface public String appVersion() { return network.version(); }
+
+        /**
+         * Stable per-installation device binding. Android ID is scoped to this app/signing
+         * key on modern Android and survives reinstall/clear-data; only its SHA-256 leaves
+         * the phone, never the raw Android ID.
+         */
+        @JavascriptInterface public String bindingToken() {
+            try {
+                String androidId = android.provider.Settings.Secure.getString(
+                        MainActivity.this.getContentResolver(),
+                        android.provider.Settings.Secure.ANDROID_ID);
+                if (androidId == null || androidId.length() < 4) return "";
+                String source = "nynu-cat-bind-v1|" + MainActivity.this.getPackageName() + "|" + androidId;
+                java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] bytes = digest.digest(source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                StringBuilder hex = new StringBuilder("bind-");
+                for (byte value : bytes) hex.append(String.format(java.util.Locale.ROOT, "%02x", value));
+                return hex.toString();
+            } catch (Exception error) {
+                return "";
+            }
+        }
         @JavascriptInterface public void syncTrajectory(String id, String account) {
             if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}") ||
                     account == null || !account.matches("[A-Za-z0-9-]{4,40}")) return;
@@ -250,6 +272,62 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void cancelStatistics() { runOnUiThread(() -> network.cancelStats()); }
+
+        /**
+         * Save the original JPEG bytes returned by /v1/cats/photo into the system gallery.
+         * API 29+ uses MediaStore (no storage permission); older devices use app Pictures
+         * plus MediaScanner so the image still shows up in gallery apps.
+         */
+        @JavascriptInterface public boolean savePhoto(String dataUrl, String filename) {
+            if (dataUrl == null || filename == null) return false;
+            int comma = dataUrl.indexOf(',');
+            if (comma < 0 || !dataUrl.substring(0, comma).startsWith("data:image/jpeg")) return false;
+            byte[] bytes;
+            try {
+                bytes = android.util.Base64.decode(dataUrl.substring(comma + 1), android.util.Base64.DEFAULT);
+            } catch (IllegalArgumentException error) {
+                return false;
+            }
+            if (bytes.length < 1024 || bytes.length > 12 * 1024 * 1024) return false;
+            String safe = filename.replaceAll("[\\\\/:*?\"<>|\\s]+", "_");
+            if (safe.length() > 72) safe = safe.substring(0, 72);
+            if (!safe.toLowerCase(java.util.Locale.ROOT).endsWith(".jpg")) safe += ".jpg";
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, safe);
+                    values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                    values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                            android.os.Environment.DIRECTORY_PICTURES + "/南师一览");
+                    values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 1);
+                    android.net.Uri uri = getContentResolver().insert(
+                            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null) return false;
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out == null) return false;
+                        out.write(bytes);
+                    }
+                    values.clear();
+                    values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0);
+                    getContentResolver().update(uri, values, null, null);
+                } else {
+                    java.io.File dir = new java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES), "南师一览");
+                    if (!dir.isDirectory() && !dir.mkdirs()) return false;
+                    java.io.File target = new java.io.File(dir, safe);
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(target)) {
+                        out.write(bytes);
+                    }
+                    android.media.MediaScannerConnection.scanFile(MainActivity.this,
+                            new String[]{target.getAbsolutePath()}, new String[]{"image/jpeg"}, null);
+                }
+                runOnUiThread(() -> android.widget.Toast.makeText(MainActivity.this,
+                        "原图已保存到手机相册", android.widget.Toast.LENGTH_SHORT).show());
+                return true;
+            } catch (Exception error) {
+                android.util.Log.w("NYNU", "savePhoto failed", error);
+                return false;
+            }
+        }
 
         @JavascriptInterface public void pinScheduleWidget(String kind) {
             runOnUiThread(() -> {

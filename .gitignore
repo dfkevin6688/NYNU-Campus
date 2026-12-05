@@ -22,3 +22,18 @@ update.json
 .env.*
 *.log
 *.docx
+# local data/models (not part of app source)
+node_modules/
+package.json
+package-lock.json
+cat-media/
+cat-data/
+cat-archive/
+cat-list/
+cat-sample/
+download-test/
+整理/
+*.pt
+*.part
+*.onnx
+*.safetensors

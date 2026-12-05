@@ -21,6 +21,7 @@ window.serviceResult = (id, data, error) => {
   if (error) request.reject(new Error(error));
   else request.resolve(data);
 };
+window.campusServiceCall = callService;
 
 const consentKey = "nynu-stats-consent";
 const queueKey = "nynu-stats-queue";
@@ -40,7 +41,7 @@ function storeStats() {
   try { localStorage.setItem(queueKey, JSON.stringify(statsQueue)); } catch {}
 }
 const telemetryKinds = {
-  open:["app"], module:["home","grid","tasks","profile","grades","exams","power","library","water","ujing","trajectory","curriculum"],
+  open:["app"], module:["home","grid","tasks","profile","grades","exams","power","library","water","ujing","trajectory","curriculum","cats"],
   login_ok:["account","grades","chaoxing","school-cookie","learning-cookie"],
   login_fail:["account","grades","chaoxing","school-cookie","learning-cookie"],
   sync_ok:["account","grades","chaoxing","school-cookie","learning-cookie"],

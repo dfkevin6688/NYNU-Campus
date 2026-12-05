@@ -22,7 +22,7 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
 final class CampusNetwork {
-    private static final int MAX_JSON = 160 * 1024;
+    private static final int MAX_JSON = 8 * 1024 * 1024;
     private static final int MAX_APK = 64 * 1024 * 1024;
     private final MainActivity host;
     private final URI origin;
@@ -71,7 +71,7 @@ final class CampusNetwork {
     }
 
     void request(String id, String operation, String body) {
-        if (closed || !id.matches("[0-9]{1,12}") || body.length() > 24000) return;
+        if (closed || !id.matches("[0-9]{1,12}") || body.length() > 4 * 1024 * 1024) return;
         final int generation = statsGeneration;
         pool.execute(() -> {
             try {
@@ -82,6 +82,20 @@ final class CampusNetwork {
                     case "stats": path = "/v1/stats"; post = true; break;
                     case "feedback": path = "/v1/feedback"; post = true; break;
                     case "suggestion": path = "/v1/suggestions"; post = true; break;
+                    case "device": path = "/v1/device"; post = true; break;
+                    case "catUpload": path = "/v1/cats/photos"; post = true; break;
+                    case "catGallery": path = "/v1/cats/gallery"; post = true; break;
+                    case "catCatalog": path = "/v1/cats/catalog"; post = true; break;
+                    case "catUpdates": path = "/v1/cats/updates"; post = true; break;
+                    case "catPhoto": path = "/v1/cats/photo"; post = true; break;
+                    case "catPreview": path = "/v1/cats/preview"; post = true; break;
+                    case "catDelete": path = "/v1/cats/photo/delete"; post = true; break;
+                    case "catLike": path = "/v1/cats/like"; post = true; break;
+                    case "catCover": path = "/v1/admin/cover"; post = true; break;
+                    case "catNote": path = "/v1/cats/note"; post = true; break;
+                    case "catAppeal": path = "/v1/appeals"; post = true; break;
+                    case "reviewNext": path = "/v1/review/next"; post = true; break;
+                    case "reviewVote": path = "/v1/review/vote"; post = true; break;
                     case "rules":
                         if (!body.matches("20\\d{2}-[12]")) throw new IllegalArgumentException();
                         path = "/v1/rules?term=" + body;
@@ -108,7 +122,7 @@ final class CampusNetwork {
         String prefix = origin.getPath().replaceFirst("/$", "");
         HttpsURLConnection connection = (HttpsURLConnection) origin.resolve(prefix + path).toURL().openConnection();
         connection.setConnectTimeout(8000);
-        connection.setReadTimeout(12000);
+        connection.setReadTimeout(20000);
         connection.setInstanceFollowRedirects(false);
         connection.setUseCaches(false);
         return connection;
