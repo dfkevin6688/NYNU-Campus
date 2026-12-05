@@ -17,9 +17,9 @@ const water = (() => {
   let bills = null;
   let online = null;
   let deviceInfo = null;   // {name, address, unit, cash, gift}
-  let lastMeasure = null;
   let authorized = false;
   let peak = 0;
+  let recordedPeak = 0;
   let lastChange = 0;
   let timer = 0;
   let serial = 0;
@@ -166,14 +166,57 @@ const water = (() => {
     return Number.isFinite(value) && value >= 0 ? "¥" + value.toFixed(2) : "未提供";
   }
 
+  function todayWaterRecord() {
+    let record = null;
+    try { record = JSON.parse(localStorage.getItem("nynu-water-today-v1") || "null"); } catch {}
+    if (!record || record.date !== zhDate()) record = {date: zhDate(), liters: 0};
+    return record;
+  }
+
+  function todayWaterLiters() {
+    return Number(todayWaterRecord().liters) || 0;
+  }
+
+  function addTodayWater(liters) {
+    if (!Number.isFinite(liters) || liters <= 0) return;
+    const record = todayWaterRecord();
+    record.liters = (Number(record.liters) || 0) + liters;
+    try { localStorage.setItem("nynu-water-today-v1", JSON.stringify(record)); } catch {}
+  }
+
+  function saveWaterSession(did, liters) {
+    if (!did || !Number.isFinite(liters) || liters <= 0) return;
+    let rows = [];
+    try { rows = JSON.parse(localStorage.getItem("nynu-water-sessions-v1") || "[]"); } catch {}
+    if (!Array.isArray(rows)) rows = [];
+    rows.push({at: Date.now(), did: String(did), liters});
+    try { localStorage.setItem("nynu-water-sessions-v1", JSON.stringify(rows.slice(-80))); } catch {}
+  }
+
+  function billTimestamp(bill) {
+    const value = Number(bill?.time);
+    if (!Number.isFinite(value) || value <= 0) return 0;
+    return value < 1000000000000 ? value * 1000 : value;
+  }
+
+  function sessionForBill(bill) {
+    const at = billTimestamp(bill);
+    if (!at) return null;
+    let rows = [];
+    try { rows = JSON.parse(localStorage.getItem("nynu-water-sessions-v1") || "[]"); } catch {}
+    if (!Array.isArray(rows)) return null;
+    const did = String(bill?.did || "");
+    return rows.filter(row => {
+      if (!row || !Number.isFinite(Number(row.liters)) || Number(row.liters) <= 0) return false;
+      if (did && String(row.did) !== did) return false;
+      return Math.abs(Number(row.at) - at) <= 15 * 60 * 1000;
+    }).sort((a, b) => Math.abs(Number(a.at) - at) - Math.abs(Number(b.at) - at))[0] || null;
+  }
+
   function todaySummary() {
-    if (todayBill?.date === zhDate()) {
-      return '<div class="today-summary"><strong>今日已消费 <span>' + (todayBill.cents / 100).toFixed(2) +
-        ' 元</span></strong><small>' + (todayBillState === "error" ? "刷新失败 · 上次账单" : "按账单实付统计") + "</small></div>";
-    }
-    const text = todayBillState === "loading" ? "正在读取今日账单…" :
-      todayBillState === "error" ? "暂时无法读取账单" : "登录后查看今日消费";
-    return '<p class="today-mini-empty">' + text + "</p>";
+    return '<div class="today-summary water-today"><strong>今日已接</strong>' +
+      '<span class="water-today-value">' + todayWaterLiters().toFixed(2) +
+      ' <small>L</small></span><small>本机累计 · 按每次接水</small></div>';
   }
 
   function refreshToday() {
@@ -227,6 +270,7 @@ const water = (() => {
       const original = Number.isFinite(paid) && Number.isFinite(off) ? paid + off : null;
       const rows = [["时间", billTime(bill)], ["设备", d.deviceName || billLocation(bill) || "未提供"],
         ["型号", [d.deviceBrand, d.deviceModel].filter(Boolean).join(" ") || "未提供"],
+        ["本次接水量", sessionForBill(bill) ? sessionForBill(bill).liters.toFixed(2) + " L" : "本机未记录"],
         ["原价", original != null ? money(original) : "未提供"],
         ["优惠", Number.isFinite(off) ? money(off) : "未提供"],
         ["实付", money(paid)]];
@@ -241,6 +285,7 @@ const water = (() => {
     const paid = Number(bill.payment);
     const original = discount != null && Number.isFinite(paid) && paid >= 0 ? paid + discount : null;
     const entries = [["账单时间", billTime(bill)], ["设备位置", billLocation(bill) || "未提供"],
+      ["本次接水量", sessionForBill(bill) ? sessionForBill(bill).liters.toFixed(2) + " L" : "本机未记录"],
       ["原价", original != null ? money(original) : "明细暂未提供"],
       ["积分抵扣", money(discount)], ["账单实付", money(bill.payment)]];
     openSheet("账单明细", '<dl class="water-detail-list">' + entries.map(([label, value]) =>
@@ -273,11 +318,8 @@ const water = (() => {
     if (!authorized) return "";
     if (baseline == null) return '<p class="foot">正在读取初始流量…</p>';
     if (flowing <= 0) return '<p class="foot">等待出水…</p>';
-    const factor = devices[did]?.litersPerUnit;
     if (!baselineBeforeStart) return '<p class="foot">流量增量 ' + flowing.toFixed(3) + ' · 授权后的部分读数</p>';
-    if (Number.isFinite(factor) && factor > 0) return '<p class="water-flow">约 ' + (flowing * factor).toFixed(2) + ' L</p>';
-    if (deviceInfo?.unit === "升") return '<p class="water-flow">约 ' + flowing.toFixed(2) + ' L</p>';
-    return '<p class="foot">流量增量 ' + flowing.toFixed(3) + ' · 待校准</p>';
+    return '<p class="water-flow">已接 ' + flowing.toFixed(2) + ' L</p>';
   }
 
   function deviceMarkup() {
@@ -310,21 +352,44 @@ const water = (() => {
       (targetMl ? "提醒 " + targetMl + " mL" : "设置提醒") + '</button></div></section>';
   }
 
+  function billScoreDiscount(bill) {
+    const values = bill?.scoreDiscount;
+    if (!Array.isArray(values) || !values.length) return 0;
+    return values.reduce((sum, value) => sum + (Number(value) || 0), 0);
+  }
+
+  function billTag(bill, compact = false) {
+    const discount = billScoreDiscount(bill);
+    if (discount <= 0) return "";
+    if (Number(bill.payment) <= 0) return compact ? "纯积分" : "纯积分 · 抵扣 " + money(discount);
+    return "积分抵扣 " + money(discount);
+  }
+
   function showRecentBills() {
-    const body = bills?.length ? bills.map((bill, index) =>
-      '<button type="button" class="water-bill" data-act="water-bill-' + index +
-      '"><span><strong>' + esc(billLocation(bill) || "饮水消费") + '</strong><small>' + esc(billTime(bill)) +
-      '</small></span><span class="water-bill-amount">' + esc(money(bill.payment)) + icon("arrow") +
-      '</span></button>').join("")
+    const scoreTotal = (bills || []).reduce((sum, bill) => sum + billScoreDiscount(bill), 0);
+    const scoreCount = (bills || []).filter(bill => billScoreDiscount(bill) > 0).length;
+    const pureCount = (bills || []).filter(bill => billScoreDiscount(bill) > 0 && Number(bill.payment) <= 0).length;
+    const summary = scoreTotal > 0
+      ? '<p class="foot water-bill-score-summary">近期积分抵扣 ' + money(scoreTotal) + ' · ' + scoreCount +
+        ' 笔' + (pureCount ? '，其中纯积分 ' + pureCount + ' 笔' : '') + '</p>'
+      : "";
+    const body = bills?.length ? bills.map((bill, index) => {
+      const tag = billTag(bill);
+      return '<button type="button" class="water-bill" data-act="water-bill-' + index +
+        '"><span><strong>' + esc(billLocation(bill) || "饮水消费") + '</strong><small>' + esc(billTime(bill)) +
+        (tag ? ' · ' + esc(tag) : '') + '</small></span><span class="water-bill-amount">' +
+        esc(money(bill.payment)) + icon("arrow") + '</span></button>';
+    }).join("")
       : '<p class="foot">' + (bills ? '还没有消费记录。' : '尚未读取消费记录，可返回后刷新账单。') + '</p>';
-    openSheet("近期消费", body);
+    openSheet("近期消费", summary + body);
   }
 
   function summaryTiles() {
     const favorites = favoriteKeys();
     const featured = favorites.includes(did) ? [did, ...favorites.filter(key => key !== did)] : favorites;
     const recent = (bills || []).slice(0, 2).map(bill =>
-      '<span class="water-tile-row"><span class="water-tile-transaction"><b>' + esc(money(bill.payment)) +
+      '<span class="water-tile-row"><span class="water-tile-transaction"><b>' +
+      esc(billScoreDiscount(bill) > 0 && Number(bill.payment) <= 0 ? "纯积分" : money(bill.payment)) +
       '</b><small>' + esc(billTime(bill, true)) + '</small></span><small>' +
       esc(billLocation(bill) || "饮水消费") + '</small></span>').join("");
     const saved = featured.slice(0, 2).map(key =>
@@ -369,6 +434,7 @@ const water = (() => {
       (pointsExpanded ? '收起' : '查看') + '</span>' + icon("arrow") + '</span></button></h2>' +
       '<div id="water-points-body" class="water-points-body' + (pointsExpanded ? ' expanded">' : '" inert>') +
       '<div class="water-points-content">' +
+      (pointsBusy ? '<p class="foot" role="status">领取中，请保持 App 在前台，不要锁屏或切到其他应用。</p>' : "") +
       (score != null ? '<p>可用积分 ' + score + "</p>" : "") +
       (pointsDone ? '<p class="water-flow">本次获得 ' + pointsGained + " 分</p>" : "") +
       pointsList +
@@ -387,8 +453,6 @@ const water = (() => {
         (authorized ? '结束查看' : icon("scan") + '扫码') + '</button>' : '') + '</div>' +
       '<input id="water-file" type="file" accept="image/*" capture="environment" hidden>' +
       deviceMarkup() + summaryTiles() + pointsMarkup() +
-      (lastMeasure ? '<section class="card water-list-card"><h2>流量校准</h2><p class="foot">最近一次读数增量 ' +
-        lastMeasure.delta.toFixed(3) + '</p>' + btn("输入实接容量", "water-calibrate") + '</section>' : '') +
       '<div class="water-footer">' +
       btn("刷新账单", "water-bills", "water-text-button") + btn("退出登录", "water-logout", "water-text-button") + '</div></div>';
   }
@@ -462,6 +526,7 @@ const water = (() => {
         authorized = true;
         targetNotified = false;
         peak = 0;
+        recordedPeak = 0;
         baseline = reading;
         baselineBeforeStart = reading != null;
         pollUntil = Date.now() + 120000;
@@ -475,10 +540,10 @@ const water = (() => {
   /** 结束一次接水后释放设备，回到扫码状态 */
   function release(next) {
     clearTimeout(timer);
-    if (authorized && peak > 0 && baselineBeforeStart) lastMeasure = {did, delta: peak};
+    if (authorized && peak > 0) saveWaterSession(did, peak);
     pollUntil = 0; authorized = false; did = ""; baseline = null;
     baselineBeforeStart = false;
-    flowing = 0; peak = 0; lastChange = 0; online = null; deviceInfo = null;
+    flowing = 0; peak = 0; recordedPeak = 0; lastChange = 0; online = null; deviceInfo = null;
     message = next || "可以扫下一台设备了";
     render();
   }
@@ -499,10 +564,13 @@ const water = (() => {
         if (reading != null && baseline != null && reading >= baseline) {
           flowing = reading - baseline;
           if (flowing > peak + 0.005) { peak = flowing; lastChange = Date.now(); }
+          if (peak > recordedPeak) {
+            addTodayWater(peak - recordedPeak);
+            recordedPeak = peak;
+          }
         }
         if (authorized && targetMl > 0 && !targetNotified) {
-          const factorNow = Number(devices[did]?.litersPerUnit);
-          const litersNow = Number.isFinite(factorNow) && factorNow > 0 ? flowing * factorNow : 0;
+          const litersNow = flowing;
           if (litersNow * 1000 >= targetMl) { targetNotified = true; notice("已接够 " + targetMl + " mL"); }
         }
         const settled = authorized && peak > 0 && Date.now() - lastChange > 8000;
@@ -518,6 +586,37 @@ const water = (() => {
     const file = event.target.files && event.target.files[0];
     if (file) decode(file);
   });
+
+  function runPoints() {
+    const version = sessionVersion;
+    pointsBusy = true;
+    pointsItems = [];
+    pointsGained = 0;
+    pointsDone = false;
+    pointsNote = "";
+    render();
+    call("points", {action: "run"}, data => {
+      if (version !== sessionVersion) return;
+      pointsBusy = false;
+      pointsGained = Number(data.gained) || 0;
+      const nextScore = Number(data.score);
+      if (Number.isFinite(nextScore)) score = nextScore;
+      pointsDayLocked = !!data.dayLocked;
+      pointsWait = Number(data.wait) || 0;
+      pointsNote = typeof data.message === "string" ? data.message : "";
+      if (Array.isArray(data.items) && data.items.length) pointsItems = data.items;
+      pointsDone = true;
+      if (tab === "water") render();
+    }, error => {
+      if (version !== sessionVersion) return;
+      pointsBusy = false;
+      pointsNote = error;
+      if (error.includes("跑满")) { pointsDayLocked = true; pointsWait = 0; }
+      const waitMatch = /还要等\s*(\d+)\s*分钟/.exec(error);
+      if (waitMatch) pointsWait = Math.max(1, Number(waitMatch[1]) || 1) * 60000;
+      if (tab === "water") render();
+    }, 20 * 60 * 1000);
+  }
 
   function action(a) {
     if (a === "water-accept") { localStorage.setItem(TERMS, "1"); stage = "login"; init(); render(); return; }
@@ -591,24 +690,6 @@ const water = (() => {
       if (saveDevice(did, {favorite: true, label})) { closeSheet(); render(); }
       return;
     }
-    if (a === "water-calibrate" && lastMeasure) {
-      openSheet("校准接水量", '<div class="account-form"><label>这次实际接了多少毫升？' +
-        '<input id="water-calibration-ml" type="number" min="1" inputmode="decimal" placeholder="实测容量（mL）">' +
-        '</label><p class="foot">用已知容量的容器测量，校准只用于这台设备。</p></div>',
-        btn("保存校准", "water-save-calibration"));
-      return;
-    }
-    if (a === "water-save-calibration" && lastMeasure) {
-      const ml = $("water-calibration-ml")?.valueAsNumber;
-      const factor = ml / 1000 / lastMeasure.delta;
-      if (!Number.isFinite(factor) || factor <= 0) { notice("请输入实测容量"); return; }
-      if (saveDevice(lastMeasure.did, {litersPerUnit: factor})) {
-        closeSheet();
-        notice("已保存这台设备的流量换算比例");
-        render();
-      }
-      return;
-    }
     if (a === "water-points-toggle") {
       pointsExpanded = !pointsExpanded;
       const toggle = $("water-points-toggle");
@@ -635,34 +716,15 @@ const water = (() => {
       return;
     }
     if (a === "water-points-run" && !pointsBusy && pointsWait <= 0) {
-      const version = sessionVersion;
-      pointsBusy = true;
-      pointsItems = [];
-      pointsGained = 0;
-      pointsDone = false;
-      pointsNote = "";
-      render();
-      call("points", {action: "run"}, data => {
-        if (version !== sessionVersion) return;
-        pointsBusy = false;
-        pointsGained = Number(data.gained) || 0;
-        const nextScore = Number(data.score);
-        if (Number.isFinite(nextScore)) score = nextScore;
-        pointsDayLocked = !!data.dayLocked;
-        pointsWait = Number(data.wait) || 0;
-        pointsNote = typeof data.message === "string" ? data.message : "";
-        if (Array.isArray(data.items) && data.items.length) pointsItems = data.items;
-        pointsDone = true;
-        if (tab === "water") render();
-      }, error => {
-        if (version !== sessionVersion) return;
-        pointsBusy = false;
-        pointsNote = error;
-        if (error.includes("跑满")) { pointsDayLocked = true; pointsWait = 0; }
-        const waitMatch = /还要等\s*(\d+)\s*分钟/.exec(error);
-        if (waitMatch) pointsWait = Math.max(1, Number(waitMatch[1]) || 1) * 60000;
-        if (tab === "water") render();
-      }, 20 * 60 * 1000);
+      openSheet("确认领取今日积分",
+        '<p>接下来会逐条请求慧生活的今日积分任务。请求成功不代表一定到账，是否继续？</p>' +
+        '<p class="foot">领取过程中请保持「南师一览」在前台，不要锁屏或切到其他应用；离开可能导致任务中断。</p>',
+        btn("确认领取", "water-points-confirm") + btn("取消", "close", "tinybtn ghost"));
+      return;
+    }
+    if (a === "water-points-confirm" && !pointsBusy && pointsWait <= 0) {
+      closeSheet();
+      runPoints();
       return;
     }
     if (a === "water-target") {
@@ -691,7 +753,7 @@ const water = (() => {
         todayBill = null;
         todayBillState = "";
         todayBillAttempt = 0;
-        bills = score = lastMeasure = null;
+        bills = score = null;
         scoreLoading = false;
         scoreIssue = "";
         pointsItems = [];
@@ -704,7 +766,6 @@ const water = (() => {
         pointsExpanded = true;
         stage = "login";
         release("已退出");
-        lastMeasure = null;
       });
     }
   }

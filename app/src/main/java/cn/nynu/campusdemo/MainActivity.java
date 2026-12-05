@@ -829,6 +829,7 @@ public class MainActivity extends Activity {
                                 String uid = al == null ? "" : al.optString("uid");
                                 if (newToken.isEmpty()) { issue = "登录没有返回凭证，请重试"; break; }
                                 if (ilifeVault != null) ilifeVault.save(target, newToken);
+                                try { IlifeApi.setUseScore(newToken, 1); } catch (Exception ignored) {}
                                 if (!uid.isEmpty()) {
                                     getSharedPreferences("ilife", MODE_PRIVATE).edit()
                                             .putString("uid", uid).apply();
@@ -861,6 +862,7 @@ public class MainActivity extends Activity {
                         }
                         case "start": {
                             if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            try { IlifeApi.setUseScore(token, 1); } catch (Exception ignored) {}
                             org.json.JSONObject r = IlifeApi.start(args.optString("did"), token);
                             int code = r.optInt("code", -999);
                             if (code != 0) issue = IlifeApi.describe(code, r.optString("msg"));

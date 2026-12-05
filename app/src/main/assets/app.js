@@ -310,9 +310,7 @@ const btn = (label, action, cl = "tinybtn") =>
 const title = (a, b, extra = "") =>
   '<div class="heading"><div><h1>' +
   a +
-  '</h1><p class="subtitle">' +
-  b +
-  "</p></div>" +
+  '</h1>' + (b ? '<p class="subtitle">' + b + "</p>" : "") + "</div>" +
   extra +
   "</div>";
 const panel = (name, label, extra = "") =>
@@ -815,7 +813,7 @@ const dormPower = (() => {
       (detail ? '<span class="dorm-power-detail" role="status">' + esc(detail) + "</span>" : "") + "</button>";
     const heading = '<div class="today-card-head"><h2>' + icon("bolt") + '宿舍电量</h2>' + control + "</div>";
     const footer = '<div class="today-mini-footer">' + btn("查看全部 " + icon("arrow"), "power-detail") + "</div>";
-    return '<section class="card dorm-power today-square-card" aria-label="宿舍电量">' + heading + open + footer + "</section>";
+    return '<section class="card dorm-power today-square-card" data-card="power" aria-label="宿舍电量">' + heading + open + footer + "</section>";
   }
   async function refresh() {
     const room = getRoom();
@@ -1074,7 +1072,7 @@ function todayHomeworkCard(all) {
       '</strong><small class="' + (t.hot ? 'urgent' : '') + '">' + esc(t.hot ? "今天截止" : t.due) +
       '</small></button>').join("") + '</div>' : '<p class="today-mini-empty">暂无待办</p>';
   const footer = !learningConnected ? btn("登录学习通", "sync") : btn("查看全部 " + icon("arrow"), "go-tasks");
-  return '<section class="card today-square-card" aria-label="学习通待办">' + heading + body +
+  return '<section class="card today-square-card" data-card="homework" aria-label="学习通待办">' + heading + body +
     '<div class="today-mini-footer">' + footer + '</div></section>';
 }
 const library = (() => {
@@ -1718,14 +1716,14 @@ const libraryPersonal = (() => {
 function waterEntry() {
   if (!nativeApp || typeof window.CampusAccount?.ilifeCall !== "function") return "";
   const refresh = todayRefreshButton("刷新喝水账单", "refresh-today-water", false);
-  return todayUtilityCard("喝水", "drop", water.todaySummary(), "go-water", "去接水", refresh);
+  return todayUtilityCard("喝水", "drop", water.todaySummary(), "go-water", "去接水", refresh, "water");
 }
 
 function ujingEntry() {
   if (!nativeApp) return "";
   const {content, refreshable, loading} = ujing.todaySummary();
   const refresh = refreshable ? todayRefreshButton("刷新收藏洗衣机状态", "refresh-today-washers", loading) : "";
-  return todayUtilityCard("洗衣", "washer", content, "go-ujing", "去洗衣", refresh);
+  return todayUtilityCard("洗衣", "washer", content, "go-ujing", "去洗衣", refresh, "ujing");
 }
 
 function todayRefreshButton(label, action, loading) {
@@ -1733,8 +1731,9 @@ function todayRefreshButton(label, action, loading) {
     '" title="' + esc(label) + '"' + (loading ? ' disabled aria-busy="true"' : '') + '>' + icon("refresh") + '</button>';
 }
 
-function todayUtilityCard(label, glyph, content, action, link, control = "") {
-  return '<section class="card today-square-card" aria-label="' + esc(label) + '">' +
+function todayUtilityCard(label, glyph, content, action, link, control = "", cardId = "") {
+  return '<section class="card today-square-card"' + (cardId ? ' data-card="' + esc(cardId) + '"' : "") +
+    ' aria-label="' + esc(label) + '">' +
     '<div class="today-card-head"><h2>' + icon(glyph) + esc(label) + '</h2>' + control + '</div>' + content +
     '<div class="today-mini-footer">' + btn(esc(link) + " " + icon("arrow"), action) + '</div></section>';
 }
@@ -1743,7 +1742,31 @@ function libraryEntry() {
   if (!nativeApp || typeof window.CampusAccount?.libraryCall !== "function") return "";
   const {content, loading, refreshable} = libraryPersonal.todaySummary();
   const refresh = refreshable ? todayRefreshButton("刷新我的图书馆", "sync-library-personal", loading) : "";
-  return todayUtilityCard("图书馆", "book", content, "go-library", "检索图书", refresh);
+  return todayUtilityCard("图书馆", "book", content, "go-library", "检索图书", refresh, "library");
+}
+
+const HOME_CARD_ORDER_KEY = "nynu-home-card-order-v1";
+const HOME_CARD_DEFAULT = ["power", "homework", "water", "ujing", "library", "grades"];
+
+function homeCardOrder() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(HOME_CARD_ORDER_KEY) || "[]"); } catch {}
+  const order = Array.isArray(saved) ? saved.filter(id => typeof id === "string") : [];
+  return [...new Set([...order, ...HOME_CARD_DEFAULT])];
+}
+
+function orderHomeCards(cards) {
+  const available = new Map(cards.filter(card => card.html).map(card => [card.id, card]));
+  const ordered = homeCardOrder().map(id => available.get(id)).filter(Boolean);
+  const seen = new Set(ordered.map(card => card.id));
+  return ordered.concat(cards.filter(card => card.html && !seen.has(card.id)));
+}
+
+function saveHomeCardOrder(list) {
+  try {
+    localStorage.setItem(HOME_CARD_ORDER_KEY, JSON.stringify(
+      [...list.querySelectorAll("[data-card]")].map(card => card.dataset.card)));
+  } catch {}
 }
 
 function home() {
@@ -1760,15 +1783,21 @@ function home() {
     [homework ? tasks.length : "—", "待做作业", "go-tasks"],
     [homework ? due : "—", "今天截止", "due-today"],
   ];
-  return title(greeting + "，南师同学", today + " · 南师一览") +
+  return title(greeting + "，南师同学") +
     (nativeApp && !validSchoolAccount(activeSchoolAccount) ? btn("登录校园账号", "school-login", "tinybtn academic-back") : "") +
     '<div class="metrics">' +
     stats.map(([n,label,action]) => '<button data-act="' + action +
       '"><b>' + n + '</b><span>' + label + '</span></button>').join("") + '</div>' +
     todayCoursesCard(plan,w) +
-    '<div class="today-sidecards">' + dormPower.card() + todayHomeworkCard(tasks) + waterEntry() + ujingEntry() +
-    libraryEntry() + todayUtilityCard("成绩查询", "chart", '<p class="today-mini-empty">本学期和历史成绩</p>',
-      "grades", "查看成绩") + '</div>';
+    '<div class="today-sidecards">' + orderHomeCards([
+      {id: "power", html: dormPower.card()},
+      {id: "homework", html: todayHomeworkCard(tasks)},
+      {id: "water", html: waterEntry()},
+      {id: "ujing", html: ujingEntry()},
+      {id: "library", html: libraryEntry()},
+      {id: "grades", html: todayUtilityCard("成绩查询", "chart", '<p class="today-mini-empty">本学期和历史成绩</p>',
+        "grades", "查看成绩", "", "grades")},
+    ]).map(card => card.html).join("") + '</div>';
 }
 function timetableDate(day, selectedWeek = week) {
   const reference = usePersonal
@@ -3371,3 +3400,117 @@ document.addEventListener("visibilitychange", refreshVisibleData);
 window.addEventListener("focus", refreshVisibleData);
 setInterval(refreshVisibleData, 60000);
 queueMicrotask(refreshVisibleData);
+
+(() => {
+  const LONG_PRESS = 450;
+  let timer = 0, pending = null, drag = null, startX = 0, startY = 0, suppressClickUntil = 0;
+
+  function cancelPending() {
+    clearTimeout(timer);
+    timer = 0;
+    pending = null;
+  }
+
+  function beginDrag() {
+    if (!pending) return;
+    const {card, list} = pending;
+    const rect = card.getBoundingClientRect();
+    const placeholder = document.createElement("div");
+    placeholder.className = "today-card-placeholder";
+    placeholder.style.width = rect.width + "px";
+    placeholder.style.height = rect.height + "px";
+    list.insertBefore(placeholder, card);
+    Object.assign(card.style, {
+      position: "fixed", left: rect.left + "px", top: rect.top + "px",
+      width: rect.width + "px", height: rect.height + "px", margin: "0",
+      zIndex: "20", pointerEvents: "none"
+    });
+    drag = {
+      ...pending, placeholder,
+      originLeft: rect.left, originTop: rect.top,
+      transform: "translate3d(0,0,0) scale(1.02)"
+    };
+    card.style.transform = drag.transform;
+    card.classList.add("dragging");
+    list.classList.add("card-dragging");
+    document.body.classList.add("card-dragging");
+    if (navigator.vibrate) navigator.vibrate(10);
+  }
+
+  function finishDrag(event) {
+    clearTimeout(timer);
+    timer = 0;
+    if (drag) {
+      const active = drag;
+      const slot = active.placeholder.getBoundingClientRect();
+      const dx = slot.left - active.originLeft;
+      const dy = slot.top - active.originTop;
+      suppressClickUntil = Date.now() + 650;
+      active.card.style.transition = "transform 180ms cubic-bezier(.2,.7,.3,1)";
+      active.card.style.transform = "translate3d(" + dx + "px," + dy + "px,0) scale(1)";
+      drag = null;
+      pending = null;
+      setTimeout(() => {
+        if (!active.card.isConnected || !active.placeholder.isConnected) return;
+        active.list.insertBefore(active.card, active.placeholder);
+        active.placeholder.remove();
+        active.card.classList.remove("dragging");
+        active.card.style.cssText = "";
+        active.list.classList.remove("card-dragging");
+        document.body.classList.remove("card-dragging");
+        saveHomeCardOrder(active.list);
+      }, 190);
+      if (event?.cancelable) event.preventDefault();
+      return;
+    }
+    pending = null;
+  }
+
+  document.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+    const card = event.target.closest?.(".today-sidecards > [data-card]");
+    if (!card || event.target.closest("input, select, textarea")) return;
+    cancelPending();
+    startX = event.clientX; startY = event.clientY;
+    pending = {card, list: card.parentElement, pointerId: event.pointerId};
+    timer = setTimeout(() => {
+      timer = 0;
+      if (!pending) return;
+      beginDrag();
+    }, LONG_PRESS);
+  }, {passive: true});
+
+  document.addEventListener("pointermove", event => {
+    if (!pending) return;
+    if (!drag) {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 8) cancelPending();
+      return;
+    }
+    if (event.pointerId !== drag.pointerId) return;
+    if (event.cancelable) event.preventDefault();
+    const dx = event.clientX - startX;
+    const dy = event.clientY - startY;
+    drag.transform = "translate3d(" + dx + "px," + dy + "px,0) scale(1.02)";
+    drag.card.style.transform = drag.transform;
+    const target = document.elementFromPoint(event.clientX, event.clientY)
+      ?.closest?.(".today-sidecards > [data-card]");
+    if (!target || target === drag.card || target.parentElement !== drag.list) return;
+    const rect = target.getBoundingClientRect();
+    const after = event.clientY > rect.top + rect.height / 2;
+    if ((!after && drag.placeholder.nextSibling === target) ||
+        (after && target.nextSibling === drag.placeholder)) return;
+    drag.list.insertBefore(drag.placeholder, after ? target.nextSibling : target);
+  }, {passive: false});
+
+  document.addEventListener("pointerup", finishDrag);
+  document.addEventListener("pointercancel", finishDrag);
+  document.addEventListener("scroll", () => { if (!drag) cancelPending(); }, true);
+  document.addEventListener("click", event => {
+    if (Date.now() >= suppressClickUntil) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+  document.addEventListener("contextmenu", event => {
+    if (drag || Date.now() < suppressClickUntil) event.preventDefault();
+  }, true);
+})();

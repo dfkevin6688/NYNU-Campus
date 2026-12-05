@@ -130,6 +130,12 @@ final class IlifeApi {
         return get("/ui/app/dev/status", q, token);
     }
 
+    /** 账户级积分抵扣开关：结算时优先扣积分。 */
+    static JSONObject setUseScore(String token, int value) throws Exception {
+        JSONObject body = new JSONObject().put("useScore", value);
+        return post("/acc/upt", null, body, token);
+    }
+
     static JSONObject start(String did, String token) throws Exception {
         Map<String, String> q = new LinkedHashMap<>();
         q.put("did", did);
