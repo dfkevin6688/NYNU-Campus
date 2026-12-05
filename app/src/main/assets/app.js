@@ -963,10 +963,7 @@ const dormPower = (() => {
   async function pick() {
     const local = window.POWER_DORMS;
     const hasLocal = !!(local && Array.isArray(local.areas) && local.areas.length);
-    if (current) { notice("正在读取电费数据，请稍后再试"); return; }
-    if (!powerSupported()) { notice("此功能需要更新应用"); return; }
-    if (!schoolLinked() && !hasLocal) { notice("请先登录学校账号"); return; }
-    if (otherBusy() && !hasLocal) { notice("正在同步其他数据，请稍后再选"); return; }
+    if (current || otherBusy() || !powerSupported() || (!schoolLinked() && !hasLocal)) return;
     const state = wizard = {step:"loading-areas"};
     code = "";
     show(state, "选择宿舍", "<p>正在读取校区和楼栋…</p>");
