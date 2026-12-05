@@ -29,9 +29,9 @@
 以下为当前 0.3.x 界面截图，部分数据为演示数据，用来说明主要导航。
 
 <p>
-  <img src="docs/images/today.png" alt="今天：下一节课与学习待办" width="235">
-  <img src="docs/images/timetable.png" alt="课表：按周查看课程" width="235">
-  <img src="docs/images/tasks.png" alt="待办：查看同步到的作业" width="235">
+  <img src="docs/images/today-032.png" alt="今天：课程、待办和校园服务" width="235">
+  <img src="docs/images/timetable-032.png" alt="课表：按周查看课程" width="235">
+  <img src="docs/images/tasks-032.png" alt="待办：查看同步到的作业" width="235">
 </p>
 
 ## 版本与兼容性
