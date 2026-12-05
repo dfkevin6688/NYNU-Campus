@@ -14,15 +14,26 @@ public final class UpdateFileProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     private File file(Uri uri) {
-        if (!"/verified.apk".equals(uri.getPath())) throw new IllegalArgumentException();
-        return new File(getContext().getCacheDir(), "update/verified.apk");
+        if ("/verified.apk".equals(uri.getPath())) return new File(getContext().getCacheDir(), "update/verified.apk");
+        if ("/shot.jpg".equals(uri.getPath())) return new File(getContext().getCacheDir(), "shot.jpg");
+        throw new IllegalArgumentException();
     }
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        File target = file(uri);
+        if ("/shot.jpg".equals(uri.getPath())) {
+            if (!"w".equals(mode) && !"r".equals(mode)) throw new FileNotFoundException();
+            target.getParentFile().mkdirs();
+            return ParcelFileDescriptor.open(target, "w".equals(mode)
+                    ? ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_WRITE_ONLY | ParcelFileDescriptor.MODE_TRUNCATE
+                    : ParcelFileDescriptor.MODE_READ_ONLY);
+        }
         if (!"r".equals(mode)) throw new FileNotFoundException();
-        return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY);
+        return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY);
     }
-    @Override public String getType(Uri uri) { return "application/vnd.android.package-archive"; }
+    @Override public String getType(Uri uri) {
+        return "/shot.jpg".equals(uri.getPath()) ? "image/jpeg" : "application/vnd.android.package-archive";
+    }
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
         File apk = file(uri);
         String[] columns = projection == null ? new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE} : projection;

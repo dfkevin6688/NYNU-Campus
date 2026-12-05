@@ -1,6 +1,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.REORDER_TASKS"/>
+    <uses-permission android:name="android.permission.GET_TASKS"/>
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
+    <queries>
+        <package android:name="com.eg.android.AlipayGphone"/>
+    </queries>
     <application android:usesCleartextTraffic="false" android:networkSecurityConfig="@xml/network_security_config" android:label="@string/app_name" android:icon="@mipmap/ic_launcher_install" android:roundIcon="@mipmap/ic_launcher_install" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
         <activity android:name=".LibraryLoginActivity" android:exported="false" android:theme="@style/LibrarySyncTheme" />
         <activity android:name=".MainActivity" android:configChanges="uiMode" android:exported="true"
@@ -38,6 +49,6 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_homework" />
         </receiver>
         <provider android:name=".UpdateFileProvider" android:exported="false"
-            android:authorities="cn.nynu.campusdemo.updates" android:grantUriPermissions="true" />
+            android:authorities="${applicationId}.updates" android:grantUriPermissions="true" />
     </application>
 </manifest>

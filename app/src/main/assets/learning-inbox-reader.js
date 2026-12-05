@@ -5,12 +5,52 @@
   const rows = [...list.querySelectorAll("li.dataBody_item[id^='notice_']")].slice(0, 20);
   if (!rows.length && !/暂无(?:通知|消息|数据)|没有(?:通知|消息|数据)/.test(document.body?.innerText || "")) return null;
   if (rows.some(row => !row.querySelector("a.notice_title"))) return null;
+
+  const safeHref = value => {
+    if (!value) return "";
+    try {
+      const url = new URL(value, location.href);
+      return url.protocol === "https:" && url.hostname.endsWith(".chaoxing.com") &&
+        !url.username && !url.password && (url.port === "" || url.port === "443") ? url.href : "";
+    } catch { return ""; }
+  };
+  const idsFrom = text => {
+    let decoded = String(text || "");
+    try { decoded = decodeURIComponent(decoded); } catch {}
+    const pick = keys => {
+      for (const key of keys) {
+        const match = decoded.match(new RegExp("(?:[?&]|['\\\"])" + key + "=([0-9]{1,20})", "i"));
+        if (match) return match[1];
+      }
+      return "";
+    };
+    return {
+      courseId: pick(["courseId", "courseid", "course_id"]),
+      classId: pick(["classId", "classid", "clazzid", "class_id"]),
+      workId: pick(["workId", "workid", "work_id"])
+    };
+  };
+
   const publications = [];
   for (const row of rows) {
     const id = row.id.slice(7);
-    const title = row.querySelector("a.notice_title").textContent.trim();
-    const course = title.match(/^作业\s*[:：]\s*《([^》]{1,170})》/u)?.[1]?.trim();
-    if (/^[a-f0-9]{32}$/i.test(id) && course) publications.push({id,course});
+    if (!/^[a-f0-9]{32}$/i.test(id)) continue;
+    const link = row.querySelector("a.notice_title");
+    const title = link.textContent.trim();
+    if (!title) continue;
+    const href = safeHref(link.getAttribute("href") || "");
+    const onclick = link.getAttribute("onclick") || "";
+    const ids = idsFrom([link.getAttribute("href") || "", onclick].join(" "));
+    const course = title.match(/《([^》]{1,170})》/)?.[1]?.trim() || "";
+    const assignment = /作业|截止|即将|到期|提醒|提交/.test(title);
+    if (!assignment && !course && !ids.courseId && !ids.workId) continue;
+    publications.push({
+      id, title: title.slice(0, 300), course,
+      courseId: ids.courseId, classId: ids.classId, workId: ids.workId,
+      href,
+      kind: /截止|即将|到期/.test(title) ? "deadline" : "assignment",
+      time: row.querySelector(".time, .notice_time, .dataBody_item_time")?.textContent.trim() || ""
+    });
   }
   return {publications};
 })()

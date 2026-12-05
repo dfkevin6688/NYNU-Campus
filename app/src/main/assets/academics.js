@@ -47,6 +47,7 @@ function setSchoolAccount(account, name = "") {
   if (account === activeSchoolAccount) return;
   localStorage.setItem(schoolAccountKey, JSON.stringify(account));
   dormPower.clear();
+  libraryPersonal.clear();
   activeSchoolAccount = account;
   clearSyncResults("grades");
   gradeFilter = "current";
@@ -116,12 +117,6 @@ function lessonAssessmentType(record) {
   return record?.method === "考试" ? "exam" :
     ["考查", "考察"].includes(record?.method) ? "review" : "unknown";
 }
-function academicCards() {
-  return '<button class="card setting-row academic-entry" data-act="exams">' +
-    '<span><strong>本学期考试课</strong></span>' + icon("arrow") + '</button>' +
-    '<button class="card setting-row academic-entry" data-act="grades">' +
-    '<span><strong>成绩查询</strong></span>' + icon("arrow") + '</button>';
-}
 function examsPage() {
   const assessment = personalAssessment();
   const current = currentAcademicTerm();
@@ -141,7 +136,7 @@ function examsPage() {
       : '<p class="foot">本学期暂无已确认的考试课</p>') +
       (unconfirmed.length ? '<p class="foot">考核方式待确认 · ' + unconfirmed.map(row => esc(row.name)).join("、") + '</p>' : "")
     : '<p class="foot">暂无考试课数据</p>';
-  return btn("‹ 返回今天", "go-home", "tinybtn academic-back") +
+  return btn("‹ 返回课表", "go-grid", "tinybtn academic-back") +
     title("本学期考试课", current ? termLabel(current) : "") +
     '<section class="card academic-card">' +
     panel("book", ready ? "共 " + exams.length + " 门" : "考试课名单", "") +

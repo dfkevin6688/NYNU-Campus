@@ -37,6 +37,7 @@ final class AccountSync {
     private static final long HOMEWORK_LIMIT = 180_000;
     private static final long LEARNING_STEP_LIMIT = 18_000;
     private static final String LEARNING_HOME = "https://i.chaoxing.com/base";
+    private static final long WORK_URL_TTL = 8 * 60 * 60 * 1000L;
     // The power site answers 403 unless the request looks like WeChat, and its
     // sign-in only completes when a CAS ticket already exists, so the caller must
     // have signed in to the school account first.
@@ -566,6 +567,7 @@ final class AccountSync {
         readingHomework = false;
         courses = null;
         course = null;
+        try { workUrlCache().edit().clear().apply(); } catch (Exception ignored) { }
         availableCourses = position = previous = 0;
         skippedNames = new JSONArray();
         courseCatalog = new JSONArray();
@@ -743,12 +745,16 @@ final class AccountSync {
 
     private void work(JSONObject result) throws Exception {
         if (result.has("error")) {
+            if (course != null) invalidateWorkUrl(courseId(course));
             String issue = result.getString("error");
             if (!skipFullCourse(issue)) finish(null, issue, false);
             return;
         }
         if (result.has("open")) {
             String target = result.getString("open");
+            if (courses != null && course != null && officialWorkUrl(target)) {
+                cacheWorkUrl(courseId(course), target);
+            }
             String nextStep = courses == null ? "打开学习通课程列表" : courseStep("加载作业列表");
             // Repeated redirects must not keep extending the same step.
             if (!nextStep.equals(learningStep)) advanceLearningStep(nextStep);
@@ -828,8 +834,9 @@ final class AccountSync {
         }
         course = courses.optJSONObject(position++);
         previous = 0;
-        advanceLearningStep(courseStep("打开课程作业入口"));
-        open(course.optString("url"));
+        String cached = cachedWorkUrl(courseId(course));
+        advanceLearningStep(courseStep(cached.isEmpty() ? "打开课程作业入口" : "打开缓存的作业列表"));
+        open(cached.isEmpty() ? course.optString("url") : cached);
     }
 
     private void finishHomework(boolean incomplete, String partialIssue) {
@@ -859,6 +866,53 @@ final class AccountSync {
     }
     private static boolean validCourseId(String value) {
         return value.matches("[0-9]{1,20}:[0-9]{1,20}(?::[0-9]{1,20})?");
+    }
+
+    private static boolean officialWorkUrl(String value) {
+        try {
+            Uri uri = Uri.parse(value);
+            String host = uri.getHost();
+            String path = uri.getPath();
+            return "https".equals(uri.getScheme()) && host != null && host.endsWith(".chaoxing.com")
+                    && uri.getUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443)
+                    && path != null && path.contains("/work/list");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private android.content.SharedPreferences workUrlCache() {
+        return host.getSharedPreferences("learning-work-cache", 0);
+    }
+
+    private String cachedWorkUrl(String id) {
+        if (id == null || id.isEmpty()) return "";
+        try {
+            String raw = workUrlCache().getString("work:" + id, "");
+            if (raw == null || raw.isEmpty()) return "";
+            JSONObject entry = new JSONObject(raw);
+            if (System.currentTimeMillis() - entry.optLong("ts", 0) > WORK_URL_TTL) {
+                workUrlCache().edit().remove("work:" + id).apply();
+                return "";
+            }
+            String url = entry.optString("url", "");
+            return officialWorkUrl(url) ? url : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private void cacheWorkUrl(String id, String url) {
+        if (id == null || id.isEmpty() || !officialWorkUrl(url)) return;
+        try {
+            workUrlCache().edit().putString("work:" + id,
+                    new JSONObject().put("url", url).put("ts", System.currentTimeMillis()).toString()).apply();
+        } catch (Exception ignored) { }
+    }
+
+    private void invalidateWorkUrl(String id) {
+        if (id == null || id.isEmpty()) return;
+        try { workUrlCache().edit().remove("work:" + id).apply(); } catch (Exception ignored) { }
     }
 
     private static String courseId(JSONObject entry) {

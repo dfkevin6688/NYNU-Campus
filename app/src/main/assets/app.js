@@ -1,6 +1,13 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const paths = {
+  bolt: '<path d="m13 2-8 12h6l-1 8 9-12h-6z"/>',
+  washer: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M4 8h16m-12-2h1m6 0h1"/><circle cx="12" cy="14" r="3.5"/>',
+  chart: '<path d="M4 4v16h16M8 16v-3m5 3V9m5 7V5"/>',
+  drop: '<path d="M12 3c3.6 4.3 6 7.6 6 10.4A6 6 0 0 1 6 13.4C6 10.6 8.4 7.3 12 3Z"/>',
+  scan: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M4 12h16"/>',
+  star: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 4-1 6-2 8h16c-1-2-2-4-2-8Zm-8 12a2 2 0 0 0 4 0"/>',
   profile:
     '<circle cx="12" cy="8" r="3.6"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>',
   home: '<path d="m3 10 9-7 9 7v10H3z"/><path d="M9 20v-6h6v6"/>',
@@ -210,6 +217,10 @@ let inboxResult = null;
 function resetLearningInbox() {
   learningSessionEpoch++;
   localStorage.removeItem(learningInboxKey);
+  try {
+    localStorage.removeItem(inboxScopeKey(learningInboxAttemptKey));
+    localStorage.removeItem(inboxScopeKey(learningInboxFailureKey));
+  } catch {}
 }
 const validLearningId = id => typeof id === "string" && /^\d{1,20}:\d{1,20}(?::\d{1,20})?$/.test(id);
 let learningCatalog = [], unreviewedLearning = 0, learningCatalogTerm = null;
@@ -792,16 +803,19 @@ const dormPower = (() => {
       detail = last ? "" : "尚未查询";
       label = "刷新"; action = "power-read";
     }
-    const control = !label ? "" : disabled ? '<button type="button" class="tinybtn" disabled>' + esc(label) + "</button>" : btn(esc(label), action);
+    const control = !label ? "" : action === "power-read"
+      ? todayRefreshButton(label === "重试" ? "重试刷新宿舍电量" : "刷新宿舍电量", "power-read", disabled || reading)
+      : disabled ? '<button type="button" class="tinybtn" disabled>' + esc(label) + "</button>"
+      : btn(esc(label), action);
     const open = '<button type="button" class="dorm-power-open" data-act="power-detail">' +
       '<span class="dorm-power-value">' + esc(main) + (main === "—" ? "" : ' <small>度</small>') + "</span>" +
       (room ? '<span class="dorm-power-room">' + esc(room.roomName) + "</span>" : "") +
       (last ? '<span class="dorm-power-detail dorm-power-stamp">同步时间：<time datetime="' +
         esc(new Date(last.at).toISOString()) + '">' + esc(localStamp(last.at)) + "</time></span>" : "") +
       (detail ? '<span class="dorm-power-detail" role="status">' + esc(detail) + "</span>" : "") + "</button>";
-    const heading = '<div class="today-card-head"><h2>宿舍电量</h2>' + control + "</div>";
+    const heading = '<div class="today-card-head"><h2>' + icon("bolt") + '宿舍电量</h2>' + control + "</div>";
     const footer = '<div class="today-mini-footer">' + btn("查看全部 " + icon("arrow"), "power-detail") + "</div>";
-    return '<section class="card dorm-power" aria-label="宿舍电量">' + heading + open + footer + "</section>";
+    return '<section class="card dorm-power today-square-card" aria-label="宿舍电量">' + heading + open + footer + "</section>";
   }
   async function refresh() {
     const room = getRoom();
@@ -861,6 +875,15 @@ const dormPower = (() => {
     const matched = title.normalize("NFKC").trim().match(/(?:^|[-‐‑‒–—−\s])([1-9])\d{2}(?:\s*[室房])?$/u);
     return matched ? Number(matched[1]) : null;
   }
+  function washerLocation() {
+    const room = validSchoolAccount(activeSchoolAccount) && getRoom();
+    if (!room) return null;
+    return {
+      area: field(room.areaName),
+      building: field(room.buildName),
+      floor: Number.isSafeInteger(room.floor) && room.floor > 0 ? room.floor : roomFloor(field(room.roomName)),
+    };
+  }
   function floors(state) {
     state.step = "floor";
     state.floor = null;
@@ -873,7 +896,7 @@ const dormPower = (() => {
     state.floors = [...groups].sort(([a],[b]) => (a ?? Infinity) - (b ?? Infinity))
       .map(([floor,rooms],index) => {
         const label = floor === null ? "其他房间" : floor+" 楼";
-        return {index,rooms,label,title:label+" · "+rooms.length+" 间"};
+        return {index,floor,rooms,label,title:label+" · "+rooms.length+" 间"};
       });
     show(state, "选择楼层", "<p>"+esc(state.area.title+" · "+state.build.title)+"</p>" +
       (state.floors.length ? '<div class="dorm-options">'+opts(state.floors,"floor")+"</div>" : "<p>该楼栋暂无房间。</p>"),
@@ -893,12 +916,43 @@ const dormPower = (() => {
       + '<input id="dorm-room-search" class="dorm-search" type="search" placeholder="输入房号，例如 512" inputmode="numeric" autocomplete="off" maxlength="32">'
       + '<div id="dorm-room-results" aria-live="polite">'+roomRows(state)+"</div>", btn("上一步","power-back-floor"));
   }
+  function direct(mode, params = {}) {
+    return new Promise((resolve, reject) => {
+      const previous = window.powerResult;
+      const id = "dorm-" + Date.now() + "-" + Math.floor(Math.random() * 1e6);
+      let done = false;
+      const finish = (data, problem) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        window.powerResult = previous;
+        const result = parse(data);
+        const issue = parse(problem);
+        const issueCode = result?.code || issue?.code || (typeof problem === "string" ? problem : "");
+        if (problem || result?.error || !result || (issueCode && issueCode !== "ok")) {
+          reject(error(["login_required", "room_missing", "upstream", "busy"].includes(issueCode) ? issueCode : "upstream"));
+        } else resolve(result);
+      };
+      const timer = setTimeout(() => finish(null, "upstream"), 95000);
+      window.powerResult = (rid, data, problem) => { if (rid === id) finish(data, problem); };
+      try { window.CampusAccount.powerQuery(id, mode, JSON.stringify(params)); }
+      catch { finish(null, "upstream"); }
+    });
+  }
+
   async function selectBuilding(state, build) {
     state.step = "loading-rooms";
     state.build = build;
     show(state, "选择楼层", "<p>正在读取房间…</p>");
+    const localRooms = window.POWER_DORMS?.rooms?.[state.area.id + ":" + build.id];
+    if (Array.isArray(localRooms) && localRooms.length) {
+      state.rooms = localRooms.map((row,index) => ({index,id:field(row.roomId),title:field(row.title)}))
+        .filter(row => row.id && row.title);
+      floors(state);
+      return;
+    }
     try {
-      const data = await request("rooms", {areaId:state.area.id,buildId:build.id,compCode:build.compCode});
+      const data = await direct("rooms", {areaId:state.area.id,buildId:build.id,compCode:build.compCode});
       if (!alive(state)) return;
       if (!Array.isArray(data.rooms)) throw error("upstream");
       state.rooms = data.rooms.slice(0,1500).map((row,index) => ({index,id:field(row?.roomId),title:field(row?.title)}))
@@ -907,10 +961,22 @@ const dormPower = (() => {
     } catch (issue) { pickFailed(state, issue.code); }
   }
   async function pick() {
-    if (current || otherBusy() || !powerSupported() || !schoolLinked()) return;
+    const local = window.POWER_DORMS;
+    const hasLocal = !!(local && Array.isArray(local.areas) && local.areas.length);
+    if (current || otherBusy() || !powerSupported() || (!schoolLinked() && !hasLocal)) return;
     const state = wizard = {step:"loading-areas"};
     code = "";
     show(state, "选择宿舍", "<p>正在读取校区和楼栋…</p>");
+    if (hasLocal) {
+      state.areas = local.areas.map((row,index) => ({index,id:field(row.id),title:field(row.name)}))
+        .filter(row => row.id && row.title);
+      state.buildings = (local.buildings || []).map((row,index) => ({index,id:field(row.buildId),
+        areaId:field(row.areaId),compCode:field(row.compCode),title:field(row.title)}))
+        .filter(row => row.id && row.areaId && row.title);
+      if (!state.areas.length) pickFailed(state,"upstream");
+      else campuses(state);
+      return;
+    }
     try {
       const data = await request("areas");
       if (!alive(state)) return;
@@ -974,11 +1040,13 @@ const dormPower = (() => {
       if (floor) roomsOnFloor(state,floor);
     } else {
       const room = state.floor?.rooms.find(row => row.index === index);
-      if (!room || !schoolLinked()) return;
+      const localRooms = window.POWER_DORMS?.rooms?.[state.area.id + ":" + state.build.id];
+      if (!room || (!schoolLinked() && !Array.isArray(localRooms))) return;
       try {
         localStorage.removeItem(readingKey);
         localStorage.setItem(roomKey, JSON.stringify({areaId:state.area.id,areaName:state.area.title,buildId:state.build.id,
-          buildName:state.build.title,compCode:state.build.compCode,roomId:room.id,roomName:room.title,savedAt:Date.now()}));
+          buildName:state.build.title,compCode:state.build.compCode,roomId:room.id,roomName:room.title,floor:state.floor.floor,
+          savedAt:Date.now()}));
       } catch { notice("无法保存宿舍，请重试"); return; }
       wizard = null;
       closeSheet();
@@ -990,13 +1058,13 @@ const dormPower = (() => {
     const result = $("dorm-room-results");
     if (result) result.innerHTML = roomRows(wizard,input.value);
   }
-  return {card, page, action, search, clear, refresh, hasRoom:() => !!getRoom(), canRefresh:() => !!getRoom() && powerSupported() && schoolLinked(), closePicker:() => { wizard = null; },
+  return {card, page, action, search, clear, refresh, washerLocation, hasRoom:() => !!getRoom(), canRefresh:() => !!getRoom() && powerSupported() && schoolLinked(), closePicker:() => { wizard = null; },
     connected:() => { if (code === "login_required") code = ""; }};
 })();
 
 function todayHomeworkCard(all) {
   const linked = learningConnected && !!homework;
-  const heading = '<div class="today-card-head"><h2>学习通待办</h2>' +
+  const heading = '<div class="today-card-head"><h2>' + icon("tasks") + '学习通待办</h2>' +
     (linked ? '<span class="today-count">' + all.length + '</span>' : '') + '</div>';
   const nearest = [...all].sort((a,b) => Number(b.hot) - Number(a.hot) ||
     (a.endAt ?? Infinity) - (b.endAt ?? Infinity)).slice(0,2);
@@ -1006,7 +1074,7 @@ function todayHomeworkCard(all) {
       '</strong><small class="' + (t.hot ? 'urgent' : '') + '">' + esc(t.hot ? "今天截止" : t.due) +
       '</small></button>').join("") + '</div>' : '<p class="today-mini-empty">暂无待办</p>';
   const footer = !learningConnected ? btn("登录学习通", "sync") : btn("查看全部 " + icon("arrow"), "go-tasks");
-  return '<section class="card today-homework" aria-label="学习通待办">' + heading + body +
+  return '<section class="card today-square-card" aria-label="学习通待办">' + heading + body +
     '<div class="today-mini-footer">' + footer + '</div></section>';
 }
 const library = (() => {
@@ -1016,6 +1084,8 @@ const library = (() => {
   let serial = 0, locations = null, revision = 0, next = null, fetching = false, moreError = false, frame = 0;
   const pending = new Map();
   let warmImages = [];
+  let detail = null;
+  const holdingsPageSize = 50;
   const supported = () => nativeApp && typeof window.CampusAccount?.libraryCall === "function";
   const sortLabel = () => (sorts.find(([id]) => id === state.sort) || sorts[0])[1];
 
@@ -1099,6 +1169,10 @@ const library = (() => {
 
   async function prepareCovers(list, first, token) {
     await loadCovers(list);
+    if (revision === token && tab === "libraryDetail" && list.includes(detail?.item) && detail.item.image) {
+      const cover = $("lib-book-cover");
+      if (cover && !cover.querySelector("img")) cover.insertAdjacentHTML("beforeend", coverMarkup(detail.item));
+    }
     if (revision !== token || tab !== "library") return;
     if (first >= state.items.length) {
       if (next?.list !== list) return;
@@ -1114,47 +1188,194 @@ const library = (() => {
     });
   }
 
-  function bookDetails(item) {
-    const callNo = Array.isArray(item.callNo) ? item.callNo[0] : item.callNo;
+  function bibliography(item) {
     const rows = [];
-    if (item.author) rows.push(["作者", item.author]);
-    if (item.publisher) rows.push(["出版", [item.publisher, item.publishYear].filter(Boolean).join(" · ")]);
-    if (item.isbn) rows.push(["ISBN", Array.isArray(item.isbns) && item.isbns.length ? item.isbns.join(" / ") : item.isbn]);
-    if (callNo) rows.push(["索书号", callNo]);
+    const isbn = Array.isArray(item.isbns) && item.isbns.length ? item.isbns.join(" / ") : item.isbn;
+    if (isbn) rows.push(["ISBN", isbn]);
     if (Array.isArray(item.chiClassNo) && item.chiClassNo.length) rows.push(["中图分类", item.chiClassNo.join("、")]);
     if (item.subjectWord) rows.push(["主题", item.subjectWord]);
     if (item.price) rows.push(["定价", item.price + " 元"]);
     if (item.pagesNum || item.bookPage) rows.push(["页数", item.pagesNum || item.bookPage]);
     const list = rows.map(([key, value]) =>
       "<dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd>").join("");
-    return '<div class="lib-sheet-head">' +
-      (item.image ? '<img class="lib-sheet-cover" src="' + esc(item.image) + '" alt="">' : "") +
-      "<div>" + (list ? '<dl class="lib-detail">' + list + "</dl>" : "") + "</div></div>" +
-      (item.adstract ? '<p class="lib-abstract">' + esc(item.adstract) + "</p>" : "");
+    return list ? '<section class="card lib-fold">' +
+      foldTrigger("书目资料", "bibliography", detail.bibliographyOpen) +
+      foldBody("bibliography", '<dl class="lib-detail">' + list + '</dl>', detail.bibliographyOpen) +
+      '</section>' : "";
   }
 
-  async function openItems(index) {
-    const item = state.items[index];
-    if (!item) return;
-    const heading = esc(item.title || "馆藏");
-    const details = bookDetails(item);
-    openSheet(heading, details + '<p class="foot">正在读取馆藏…</p>');
-    try {
-      const reply = await call("items",
-        {page: 1, rows: 50, entrance: null, recordId: String(item.recordId), isUnify: true});
-      const data = reply.data || {};
-      const rows = Array.isArray(data.list) ? data.list : [];
-      const list = rows.map(row => '<li><span>' + esc(row.locationName || row.curLocationName || "馆藏地") +
-        "</span><b>" + esc(Array.isArray(row.callNo) ? row.callNo[0] : row.callNo || "") + "</b><em class=\"" +
-        (/在架|可借|外借/.test(row.processType || "") ? "lib-ok" : "lib-out") + "\">" +
-        esc(row.processType || "") + "</em></li>").join("");
-      openSheet(heading, details +
-        (list ? '<h3 class="lib-sub">馆藏信息</h3><ul class="lib-holdings">' + list + "</ul>" :
-          '<p class="foot">没有查到纸本馆藏。</p>') +
-        '<p class="foot">共 ' + (Number(data.totalCount) || rows.length) + " 册</p>");
-    } catch (e) {
-      openSheet(heading, details + '<p class="foot">' + esc(e.message || "读取失败") + "</p>");
+  function foldTrigger(label, key, open) {
+    return '<button type="button" class="lib-fold-trigger" data-act="lib-toggle-' + key +
+      '" aria-expanded="' + open + '" aria-controls="lib-fold-' + key + '"><span>' + label + '</span>' +
+      icon("arrow") + '</button>';
+  }
+
+  function foldBody(key, content, open) {
+    return '<div id="lib-fold-' + key + '" class="lib-fold-body' + (open ? ' expanded"' : '" inert aria-hidden="true"') +
+      '><div class="lib-fold-content">' + content + '</div></div>';
+  }
+
+  function toggleBookFold(key) {
+    const body = $("lib-fold-" + key);
+    const trigger = document.querySelector('[data-act="lib-toggle-' + key + '"]');
+    if (!body || !trigger) return;
+    const open = trigger.getAttribute("aria-expanded") !== "true";
+    if (key === "abstract") {
+      const height = body.getBoundingClientRect().height;
+      detail.abstractMotion?.cancel();
+      detail.abstractOpen = open;
+      body.classList.toggle("expanded", open);
+      trigger.setAttribute("aria-expanded", String(open));
+      trigger.firstElementChild.textContent = open ? "收起全文" : "展开全文";
+      if (!swipeMotion.matches && body.animate) {
+        detail.abstractMotion = body.animate(
+          [{maxHeight: height + "px"}, {maxHeight: body.getBoundingClientRect().height + "px"}],
+          {duration: 225, easing: "cubic-bezier(.22,.7,.34,1)"}
+        );
+      }
+      return;
     }
+    if (key === "bibliography") detail.bibliographyOpen = open;
+    else {
+      const groupKey = detail.groups[Number(key.slice("holdings-".length))].key;
+      if (open) detail.expandedHoldings.add(groupKey);
+      else detail.expandedHoldings.delete(groupKey);
+    }
+    setDisclosureExpanded(trigger, body, open);
+  }
+
+  function copyStatus(value) {
+    const text = String(value || "").trim();
+    if (/^(在架|可借|在架可借)$/.test(text)) return {kind: "available", label: "在架可借"};
+    if (/^(已?借出|已外借)(?:$|\s|[-－（(：:])/.test(text)) {
+      const due = text.match(/应还日期\s*[:：]?\s*(\d{4}-\d{2}-\d{2})(?!\d)/)?.[1];
+      return {kind: "loaned", label: "已借出", note: due ? "应还日期 " + due : text === "已借出" || text === "借出" ? "" : text};
+    }
+    return {kind: "other", label: text || "状态待确认"};
+  }
+
+  function groupHoldings(rows) {
+    const groups = new Map();
+    for (const row of rows) {
+      const location = String(row.locationName || row.curLocationName || "").trim();
+      const call = Array.isArray(row.callNo) ? row.callNo[0] : row.callNo;
+      const callNo = String(call || "").trim();
+      const key = JSON.stringify([location, callNo]);
+      if (!groups.has(key)) groups.set(key, {key, location, callNo, copies: [], available: 0, loaned: 0});
+      const group = groups.get(key);
+      const status = copyStatus(row.processType);
+      group.copies.push(status);
+      group.available += Number(status.kind === "available");
+      group.loaned += Number(status.kind === "loaned");
+    }
+    return [...groups.values()].sort((a, b) => Number(b.available > 0) - Number(a.available > 0));
+  }
+
+  function holdingGroup(group, index) {
+    const {location, callNo, copies, available, loaned} = group;
+    const count = copies.length;
+    const rest = count - available - loaned;
+    const statuses = [
+      available ? '<span class="lib-stock-pill lib-stock-available">在架可借 ' + available + " 册</span>" : "",
+      loaned ? '<span class="lib-stock-pill">已借出 ' + loaned + " 册</span>" : "",
+      rest ? '<span class="lib-stock-pill">其他状态 ' + rest + " 册</span>" : ""
+    ].join("");
+    const copyButton = typeof window.CampusAccount?.copyLibraryCallNumber === "function"
+      ? btn("复制", "lib-copy-" + index, "tinybtn lib-copy") : "";
+    const foldKey = "holdings-" + index;
+    const open = detail.expandedHoldings.has(group.key);
+    return '<li class="lib-holding-group"><h3>' + esc(location || "馆藏地未提供") + '</h3>' +
+      (callNo ? '<div class="lib-shelfmark"><span>索书号 <strong>' + esc(callNo) + '</strong></span>' + copyButton + '</div>' : "") +
+      '<div class="lib-stock">' + statuses + '</div>' +
+      foldTrigger("查看 " + count + " 册借阅状态", foldKey, open) +
+      foldBody(foldKey, '<ul class="lib-copy-list">' + copies.map(status => '<li><span>' + esc(status.label) + '</span>' +
+        (status.note ? '<span class="lib-meta">' + esc(status.note) + '</span>' : "") + '</li>').join("") +
+      '</ul>', open) + '</li>';
+  }
+
+  function holdingsMarkup() {
+    const {groups, rows, total, loading, error} = detail;
+    const available = groups.reduce((sum, group) => sum + group.available, 0);
+    const loaned = groups.reduce((sum, group) => sum + group.loaned, 0);
+    let summary = total == null ? "" : "共 " + total + " 册";
+    if (total > 0 && loaned === total) summary += " · 全部借出";
+    else if (total > 0 && available + loaned === total) summary += " · 在架可借 " + available + " 册";
+    else if (available) summary += " · 已查到 " + available + " 册在架";
+    return '<div class="lib-holdings-head"><h2 id="lib-holdings-title">馆藏信息</h2>' +
+      (summary ? '<span class="lib-meta">' + esc(summary) + '</span>' : "") + '</div>' +
+      (groups.length ? '<ul class="lib-holdings">' + groups.map(holdingGroup).join("") + '</ul>' : "") +
+      (loading ? '<p class="lib-holdings-message" role="status">正在读取馆藏…</p>' :
+        error ? '<p class="lib-holdings-message" role="alert">' + esc(error) + '</p>' + btn("重试", "lib-load-holdings") :
+        total > rows.length ? btn("加载更多馆藏", "lib-load-holdings") :
+        !groups.length ? '<p class="lib-holdings-message">没有查到纸本馆藏。</p>' : "");
+  }
+
+  function detailPage() {
+    const item = detail.item;
+    const fullTitle = item.title || "未命名";
+    const edition = fullTitle.match(/^(.+?)[.．。\s]+(第\s*[0-9一二三四五六七八九十]+\s*版)$/);
+    const subtitle = [edition?.[2], item.author].filter(Boolean).join(" · ");
+    const publication = [item.publisher, item.publishYear].filter(Boolean).join(" · ");
+    const abstract = String(item.adstract || "").trim();
+    return '<div class="lib-book-toolbar">' + btn("‹ 返回检索", "lib-back-detail") +
+      '<span>图书详情</span></div>' +
+      '<section class="card lib-book-head" aria-labelledby="lib-book-title"><div id="lib-book-cover" aria-hidden="true">' +
+      icon("book") + (item.image ? coverMarkup(item) : "") + '</div>' +
+      '<div class="lib-book-heading"><h1 id="lib-book-title" tabindex="-1">' + esc(edition?.[1] || fullTitle) + '</h1>' +
+      (subtitle ? '<p>' + esc(subtitle) + '</p>' : "") +
+      (publication ? '<p class="lib-meta">' + esc(publication) + '</p>' : "") + '</div></section>' +
+      '<section id="lib-book-holdings" class="card lib-book-holdings" aria-labelledby="lib-holdings-title">' +
+      holdingsMarkup() + '</section>' +
+      (abstract ? '<section class="card lib-book-summary"><h2>内容简介</h2>' +
+        '<p id="lib-fold-abstract" class="lib-abstract' + (detail.abstractOpen ? ' expanded' : '') + '">' +
+        esc(abstract) + '</p>' + foldTrigger(detail.abstractOpen ? "收起全文" : "展开全文", "abstract", detail.abstractOpen) +
+        '</section>' : "") + bibliography(item);
+  }
+
+  function openItems(index) {
+    const item = state.items[index];
+    if (!item || tab !== "library") return;
+    detail = {item, index, query: $("lib-q").value, scrollY: window.scrollY,
+      page: 0, rows: [], groups: [], total: null, loading: true, error: "", expandedHoldings: new Set(),
+      bibliographyOpen: false, abstractOpen: false, abstractMotion: null};
+    got("libraryDetail", false);
+    $("lib-book-title")?.focus({preventScroll: true});
+    void loadHoldings(detail);
+  }
+
+  function updateHoldings() {
+    const section = $("lib-book-holdings");
+    if (!section) return;
+    section.innerHTML = holdingsMarkup();
+  }
+
+  async function loadHoldings(book) {
+    try {
+      const reply = await call("items", {page: book.page + 1, rows: holdingsPageSize,
+        entrance: null, recordId: String(book.item.recordId), isUnify: true});
+      if (book !== detail) return;
+      const data = reply.data;
+      if (!Array.isArray(data?.list)) throw new Error("馆藏数据读取失败");
+      const total = Number(data.totalCount);
+      if (!data.list.length && (book.page || total > 0)) throw new Error("馆藏数据未返回，请重试");
+      book.rows.push(...data.list.filter(Boolean));
+      book.groups = groupHoldings(book.rows);
+      book.total = Math.max(book.rows.length, Number.isFinite(total) ? total : 0);
+      book.page++;
+    } catch (e) {
+      book.error = e.message || "馆藏数据读取失败";
+    } finally {
+      book.loading = false;
+      if (tab === "libraryDetail" && book === detail) updateHoldings();
+    }
+  }
+
+  function backFromDetail() {
+    const {index, query, scrollY} = detail;
+    got("library", false);
+    $("lib-q").value = query;
+    window.scrollTo(0, scrollY);
+    document.querySelector('[data-act="lib-open-' + index + '"]')?.focus({preventScroll: true});
   }
 
   function coverMarkup(item) {
@@ -1227,6 +1448,23 @@ const library = (() => {
   }
 
   function action(name) {
+    if (tab === "libraryDetail") {
+      const fold = name.match(/^lib-toggle-(abstract|bibliography|holdings-\d+)$/);
+      if (fold) { toggleBookFold(fold[1]); return; }
+      if (name === "lib-back-detail") backFromDetail();
+      if (name === "lib-load-holdings" && !detail.loading) {
+        detail.loading = true;
+        detail.error = "";
+        updateHoldings();
+        void loadHoldings(detail);
+      }
+      const copy = name.match(/^lib-copy-(\d+)$/);
+      if (copy) {
+        const callNo = detail.groups[Number(copy[1])]?.callNo;
+        if (callNo) window.CampusAccount?.copyLibraryCallNumber?.(callNo);
+      }
+      return;
+    }
     if (name === "lib-retry-more") { moreError = false; updateMore(); queueMore(); return; }
     if (name === "lib-location") { void showLocations(); return; }
     if (name === "lib-loc-none") {
@@ -1306,9 +1544,10 @@ const library = (() => {
   window.addEventListener("scroll", queueMore, {passive:true});
   window.addEventListener("resize", queueMore);
 
-  return {page, action, search, queueMore};
+  return {page, detailPage, action, search, queueMore, backFromDetail, clearDetail: () => { detail = null; }};
 })();
 
+let libraryPersonalFromHome = false;
 const libraryPersonal = (() => {
   let result = null, active = null, serial = 0, message = "";
   let renewJob = null, preview = null;
@@ -1319,24 +1558,30 @@ const libraryPersonal = (() => {
   const available = () => (result?.value.current || []).filter(eligible);
   const rowText = value => esc(typeof value === "string" ? value : "");
   const supported = () => nativeApp && typeof window.CampusAccount?.libraryPersonalSync === "function";
-  const clear = () => { if (active) clearTimeout(active.timer); active = null; result = null; message = ""; preview = null; selected.clear(); };
+  const clear = () => {
+    if (active) active.discard = true;
+    result = null; message = ""; preview = null; selected.clear(); outcomes.clear();
+  };
 
   // Future native contract: one read-only snapshot per explicit request; no account credentials cross this bridge.
   // Current loans: { id, renewable, title, dueDate }; only explicit renewable=true enables controls.
   // Native renew returns { results: [{ id, status, dueDate }] }; status is confirmed, failed, or unknown.
   // Only confirmed means the official service verified success, never a mere HTTP success.
   window.libraryPersonalResult = (id, value, error) => {
-    if (!active || active.id !== id || tab !== "libraryPersonal") return;
+    if (!active || active.id !== id) return;
+    const discard = active.discard;
     clearTimeout(active.timer); active = null;
-    if (error === "cancelled") message = "";
-    else if (typeof error === "string") message = error;
-    else if (error || !value || typeof value.profile !== "object" || !value.profile ||
-        !Array.isArray(value.current) || !Array.isArray(value.history)) message = "同步未完成，请稍后重试。";
-    else { result = { value, at: Date.now() }; message = ""; selected.clear(); preview = null; outcomes.clear(); }
-    render();
+    if (!discard) {
+      if (error === "cancelled") message = "";
+      else if (typeof error === "string") message = error;
+      else if (error || !value || typeof value.profile !== "object" || !value.profile ||
+          !Array.isArray(value.current) || !Array.isArray(value.history)) message = "同步未完成，请稍后重试。";
+      else { result = { value, at: Date.now() }; message = ""; selected.clear(); preview = null; outcomes.clear(); }
+    }
+    if (tab === "home" || tab === "libraryPersonal") render();
   };
   function sync() {
-    if (tab !== "libraryPersonal" || !supported() || active || renewJob) return;
+    if (!["home", "libraryPersonal"].includes(tab) || !supported() || active || renewJob) return;
     const id = "library-personal-" + Date.now() + "-" + (++serial);
     const timer = setTimeout(() => window.libraryPersonalResult(id, null, true), 180000);
     active = { id, timer }; message = ""; render();
@@ -1383,19 +1628,46 @@ const libraryPersonal = (() => {
   window.libraryPersonalRenewResult = (id, value) => {
     if (renewJob?.id !== id) return;
     const job = renewJob; renewJob = null; clearTimeout(job.timer);
-    if (tab !== "libraryPersonal" || job.snapshot !== result) {
-      if (tab === "libraryPersonal") render();
-      return;
+    if (job.snapshot === result) {
+      const rows = Array.isArray(value?.results) ? value.results : [];
+      for (const loan of job.ids) {
+        const matches = rows.filter(row => row?.id === loan);
+        const one = matches.length === 1 ? matches[0] : null;
+        const status = one?.status === "confirmed" || one?.status === "failed" ? one.status : "unknown";
+        outcomes.set(loan, {status, dueDate:status === "confirmed" && typeof one?.dueDate === "string" ? one.dueDate : ""});
+      }
+      selected.clear();
     }
-    const rows = Array.isArray(value?.results) ? value.results : [];
-    for (const loan of job.ids) {
-      const matches = rows.filter(row => row?.id === loan);
-      const one = matches.length === 1 ? matches[0] : null;
-      const status = one?.status === "confirmed" || one?.status === "failed" ? one.status : "unknown";
-      outcomes.set(loan, {status, dueDate:status === "confirmed" && typeof one?.dueDate === "string" ? one.dueDate : ""});
-    }
-    selected.clear(); render();
+    if (tab === "home" || tab === "libraryPersonal") render();
   };
+  function todaySummary() {
+    const loading = Boolean(active || renewJob);
+    if (!result) {
+      const text = loading ? "正在同步在借图书…" : message ? "刷新失败，点此查看" :
+        supported() ? "刷新查看在借与到期日" : "查询馆藏和位置";
+      const content = message
+        ? '<button type="button" class="today-mini-empty today-library-summary" data-act="go-library-personal">' + esc(text) + '</button>'
+        : '<p class="today-mini-empty">' + esc(text) + '</p>';
+      return {content, loading, refreshable:supported()};
+    }
+    const {current, currentTotal} = result.value;
+    const count = Math.max(Number(currentTotal) || 0, current.length);
+    const loans = current.map(row => {
+      const due = outcomes.get(loanId(row))?.dueDate || row.dueDate || "";
+      const parts = /^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})(?:\D|$)/.exec(due);
+      const date = parts ? [parts[1], parts[2].padStart(2, "0"), parts[3].padStart(2, "0")].join("-") : "";
+      return {title: row.title, date};
+    }).sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"));
+    const nearest = loans[0];
+    const countLabel = count ? "在借 " + count + " 本" : "暂无在借图书";
+    const note = message ? "刷新失败 · 上次借阅" : loading ? "正在刷新…" : "";
+    return {loading, refreshable:supported(), content:
+      '<button type="button" class="today-summary today-library-summary" data-act="go-library-personal">' +
+      '<strong>' + countLabel + '</strong>' +
+      (nearest ? '<span class="today-summary-name" title="' + esc(nearest.title) + '">' + esc(nearest.title) + '</span>' +
+        '<small>' + (nearest.date ? "到期 " + nearest.date : "到期时间未提供") + '</small>' : '') +
+      (note ? '<small>' + note + '</small>' : '') + '</button>'};
+  }
   function currentLoans(rows) {
     if (!rows.length) return '<p class="foot">暂无在借图书</p>';
     const canSelect = available();
@@ -1428,29 +1700,50 @@ const libraryPersonal = (() => {
       "<li><strong>" + (rowText(row?.title) || "未命名") + "</strong><small>" + label + rowText(row?.[detailKey]) + "</small></li>"
     ).join("") + "</ul>" : '<p class="foot">暂无记录</p>';
     const value = result?.value;
-    return btn("‹ 返回图书检索", "go-library", "tinybtn academic-back") + title("我的图书馆", "个人服务 · 仅手动同步") +
+    const fromHome = libraryPersonalFromHome;
+    return btn(fromHome ? "‹ 返回今天" : "‹ 返回图书检索", fromHome ? "go-home" : "go-library", "tinybtn academic-back") +
+      title("我的图书馆", "个人服务 · 仅手动同步") +
       '<section class="card lib-personal-card"><div class="panelhead"><h2>个人信息</h2>' +
       '<button type="button" class="tinybtn" data-act="sync-library-personal"' + (!supported() || active || renewJob ? " disabled" : "") +
       ">" + (active ? "同步中" : "手动同步") + '</button></div><p class="foot" role="status">' + esc(info) + "</p>" +
-      (!supported() && nativeApp && typeof window.CampusAccount?.verifyLibraryLogin === "function" ?
-        btn("验证学校登录", "verify-library-login") : "") +
-      (supported() && nativeApp && typeof window.CampusAccount?.verifyLibraryLogin === "function" ?
-        btn("登录图书馆", "verify-library-login", "tinybtn") : "") +
       (value ? "<p>" + rowText(value.profile.status) + "</p>" +
         (value.currentTotal > value.current.length || value.historyTotal > value.history.length ?
           '<p class="foot">每类显示最近同步的前 20 条记录。</p>' : "") : "") + "</section>" +
       (value ? '<section class="card lib-personal-card"><h2>当前在借</h2>' + currentLoans(value.current) + "</section>" +
         '<section class="card lib-personal-card"><h2>借阅历史</h2>' + books(value.history,"returnedDate","归还：") + "</section>" : "");
   }
-  return { page, sync, clear, toggle, toggleAll, previewRenew, confirmRenew };
+  return { page, sync, clear, toggle, toggleAll, previewRenew, confirmRenew, todaySummary };
 })();
+
+function waterEntry() {
+  if (!nativeApp || typeof window.CampusAccount?.ilifeCall !== "function") return "";
+  const refresh = todayRefreshButton("刷新喝水账单", "refresh-today-water", false);
+  return todayUtilityCard("喝水", "drop", water.todaySummary(), "go-water", "去接水", refresh);
+}
+
+function ujingEntry() {
+  if (!nativeApp) return "";
+  const {content, refreshable, loading} = ujing.todaySummary();
+  const refresh = refreshable ? todayRefreshButton("刷新收藏洗衣机状态", "refresh-today-washers", loading) : "";
+  return todayUtilityCard("洗衣", "washer", content, "go-ujing", "去洗衣", refresh);
+}
+
+function todayRefreshButton(label, action, loading) {
+  return '<button type="button" class="tinybtn today-refresh" data-act="' + action + '" aria-label="' + esc(label) +
+    '" title="' + esc(label) + '"' + (loading ? ' disabled aria-busy="true"' : '') + '>' + icon("refresh") + '</button>';
+}
+
+function todayUtilityCard(label, glyph, content, action, link, control = "") {
+  return '<section class="card today-square-card" aria-label="' + esc(label) + '">' +
+    '<div class="today-card-head"><h2>' + icon(glyph) + esc(label) + '</h2>' + control + '</div>' + content +
+    '<div class="today-mini-footer">' + btn(esc(link) + " " + icon("arrow"), action) + '</div></section>';
+}
 
 function libraryEntry() {
   if (!nativeApp || typeof window.CampusAccount?.libraryCall !== "function") return "";
-  return '<section class="card lib-entry" aria-label="图书馆"><div class="lib-entry-copy">' +
-    panel("book", "图书馆", "") +
-    '<p class="lib-meta">查馆藏 · 有几本 · 在哪</p></div>' +
-    btn("检索图书", "go-library") + "</section>";
+  const {content, loading, refreshable} = libraryPersonal.todaySummary();
+  const refresh = refreshable ? todayRefreshButton("刷新我的图书馆", "sync-library-personal", loading) : "";
+  return todayUtilityCard("图书馆", "book", content, "go-library", "检索图书", refresh);
 }
 
 function home() {
@@ -1473,8 +1766,9 @@ function home() {
     stats.map(([n,label,action]) => '<button data-act="' + action +
       '"><b>' + n + '</b><span>' + label + '</span></button>').join("") + '</div>' +
     todayCoursesCard(plan,w) +
-    '<div class="today-sidecards">' + dormPower.card() + todayHomeworkCard(tasks) + libraryEntry() + '</div>' +
-    academicCards();
+    '<div class="today-sidecards">' + dormPower.card() + todayHomeworkCard(tasks) + waterEntry() + ujingEntry() +
+    libraryEntry() + todayUtilityCard("成绩查询", "chart", '<p class="today-mini-empty">本学期和历史成绩</p>',
+      "grades", "查看成绩") + '</div>';
 }
 function timetableDate(day, selectedWeek = week) {
   const reference = usePersonal
@@ -1524,8 +1818,12 @@ function showScheduleSettings() {
     btn("恢复默认", "schedule-display-reset") + btn("学期信息", "calendar"));
 }
 applyScheduleDisplay();
+function timetableExamEntry() {
+  return '<button type="button" class="tinybtn tt-exam-entry" data-act="exams" aria-label="本学期考试课" title="本学期考试课">考试课</button>';
+}
+
 function schedule() {
-  if (!usePersonal) return title("课表", "") + '<div class="empty data-empty"><p>暂无课表</p></div>';
+  if (!usePersonal) return title("课表", "", timetableExamEntry()) + '<div class="empty data-empty"><p>暂无课表</p></div>';
   const grid = scheduleGrid(week, selectedColumn);
   return `<section class="timetable">${scheduleToolbar(week, grid.date)}
     ${swipeViewport(grid.html, false, " tt-week-viewport")}</section>`;
@@ -1610,7 +1908,8 @@ function scheduleToolbar(targetWeek, date) {
   return `<div class="tt-toolbar"><div class="weekctl" aria-live="polite">${caption.heading}</div>
     <p class="subtitle">${caption.subtitle}</p>
     <div class="tt-legend" aria-label="考核方式颜色"><span class="lesson-exam">考试</span><span class="lesson-review">考查</span></div>
-    <div class="tt-actions"><div class="switch-group" aria-label="课表视图"><button aria-pressed="${dailyView}" data-act="view-day">日</button><button aria-pressed="${!dailyView}" data-act="view-week">周</button></div>
+    <div class="tt-actions">${timetableExamEntry()}<div class="switch-group" role="group" aria-label="课表视图" data-option-group="timetable-view">
+    <span class="option-pill" aria-hidden="true" hidden></span><button aria-pressed="${dailyView}" data-act="view-day">日</button><button aria-pressed="${!dailyView}" data-act="view-week">周</button></div>
     <button class="tinybtn tt-more" data-act="schedule-tools" aria-label="课表选项">${icon("more")}</button>${btn("本周", "this-week")}</div></div>`;
 }
 function updateScheduleToolbar(track) {
@@ -1679,6 +1978,14 @@ function profileGroup(label, rows) {
   return `<section class="profile-group" aria-label="${label}"><h2>${label}</h2><div class="card profile-settings">${rows}</div></section>`;
 }
 let manualSyncExpanded = false;
+function setDisclosureExpanded(trigger, body, open) {
+  trigger?.setAttribute("aria-expanded", String(open));
+  if (!body) return;
+  body.classList.toggle("expanded", open);
+  body.toggleAttribute("inert", !open);
+  if (open) body.removeAttribute("aria-hidden");
+  else body.setAttribute("aria-hidden", "true");
+}
 function profile() {
   const linked = validSchoolAccount(activeSchoolAccount);
   const schoolName = activeSchoolName();
@@ -1810,11 +2117,15 @@ function render() {
     document.documentElement.dataset.theme === "light" ? "#e7edf7" : "#2b3036";
   document.body.classList.toggle("schedule-page", tab === "grid");
   document.body.classList.toggle("school-login-screen", tab === "schoolLogin");
-  const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage,
-    power: dormPower.page, library: library.page, libraryPersonal: libraryPersonal.page };
-  const selectedTab = tab === "schoolLogin" || tab === "grades" || tab === "exams" || tab === "power" || tab === "library" || tab === "libraryPersonal" ? "home" : tab;
+  const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage, water: water.page, ujing: ujing.page,
+    power: dormPower.page, library: library.page, libraryDetail: library.detailPage, libraryPersonal: libraryPersonal.page };
+  const dockTab = tab === "exams" ? "grid" : tab;
+  const selectedTab = tabs.some(([name]) => name === dockTab) ? dockTab : "home";
+  const main = $("main");
   const content = pages[tab]();
-  $("main").innerHTML = content;
+  const pills = tab === "ujing" || tab === "grid" ? captureOptionPills(main) : null;
+  main.innerHTML = content;
+  if (pills) placeOptionPills(main, pills);
   if (tab === "library") library.queueMore();
   queueSwipePreparation();
   updateSyncClocks();
@@ -1912,17 +2223,19 @@ function openSheet(label, body, actions = "", includeClose = true) {
 function got(name, refreshOnArrival = true) {
   if (tab === "schoolLogin" && name !== tab &&
       (schoolLoginFlow.busy || (nativeApp && !window.campusPreviewTime && !validSchoolAccount(activeSchoolAccount)))) return;
-  if (tab === "libraryPersonal" && name !== tab) libraryPersonal.clear();
+  if (tab === "libraryDetail" && name !== tab) library.clearDetail();
   if (name !== "profile" && tab === "profile" && $("dialog").open &&
       ($("sheet").querySelector('[data-provider="account"]') ||
        ($("sheet").querySelector("#sync-log") && syncProgressProfileOnly(detailsKind)))) $("dialog").close();
   const changedPage = name !== tab;
   if (changedPage) {
     cancelPageSwipe();
-    trackUsage("module", name);
+    if (name !== "libraryDetail") trackUsage("module", name);
   }
   tab = name;
   if (name === "grid" || name === "exams") refreshRules();
+  if (name === "water" && changedPage) water.init();
+  if (name === "ujing" && changedPage) ujing.init();
   render();
   window.scrollTo(0, 0);
   if (changedPage) animatePageEntry(name);
@@ -1937,6 +2250,7 @@ function schoolLogin() {
 }
 
 const schoolLoginFlow = {busy:false, stage:"", issue:"", user:"", batchResult:[]};
+
 function openSchoolLogin(issue = "", account = "") {
   if (schoolLoginFlow.busy || connection || loggingOut) return;
   if ($("dialog").open) $("dialog").close();
@@ -1946,23 +2260,54 @@ function openSchoolLogin(issue = "", account = "") {
 
 function schoolLoginPage() {
   const f = schoolLoginFlow, saved = schoolCredentialStatus();
+  if (f.busy) return schoolSyncPage(f);
   const disabled = f.busy || connection || loggingOut;
   const summary = f.batchResult.length ? '<ul class="school-login-results">' + f.batchResult.map(([label,state]) =>
     '<li><span>' + esc(label) + '</span><strong>' + esc(state) + '</strong></li>').join("") + "</ul>" : "";
   return '<section class="card school-login-card"><span class="account-icon">' + icon("profile") + "</span>" +
     '<h1>登录校园账号</h1><p class="subtitle">使用南阳师范学院统一身份认证</p>' +
-    (f.busy ? '<p class="school-login-status" role="status" aria-live="polite">' +
-      esc(f.stage || accountStatus || "正在连接学校…") + "</p>" :
-      '<form class="account-form" data-school-page><label>学号<input name="account" required maxlength="128" ' +
-      'autocomplete="username" inputmode="text" value="' + esc(f.user) + '"></label>' +
-      '<label>统一认证密码<input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>' +
-      (f.issue ? '<p class="account-error" role="alert">' + esc(f.issue) + '</p>' : "") +
-      (nativeApp ? '<label class="setting-row profile-row profile-toggle remember-learning"><span>记住密码（加密保存在本机）</span>' +
-        '<input name="rememberLearning" type="checkbox" role="switch"' + (saved & 5 ? " checked" : "") + '></label>' : "") +
-      '<button type="submit" class="account-submit"' + (disabled ? " disabled" : "") + '>登录并刷新校园数据</button></form>' +
-      (nativeApp && (saved & 1) ? '<button type="button" class="tinybtn" data-act="school-page-saved"' +
-        (disabled ? " disabled" : "") + '>使用已保存的密码</button>' : "")) + summary +
+    '<form class="account-form" data-school-page><label>学号<input name="account" required maxlength="128" ' +
+    'autocomplete="username" inputmode="text" value="' + esc(f.user) + '"></label>' +
+    '<label>统一认证密码<input name="password" type="password" required maxlength="256" autocomplete="current-password"></label>' +
+    (f.issue ? '<p class="account-error" role="alert">' + esc(f.issue) + '</p>' : "") +
+    (nativeApp ? '<label class="setting-row profile-row profile-toggle remember-learning"><span>记住密码（加密保存在本机）</span>' +
+      '<input name="rememberLearning" type="checkbox" role="switch"' + (saved & 5 ? " checked" : "") + '></label>' : "") +
+    '<button type="submit" class="account-submit"' + (disabled ? " disabled" : "") + '>登录并刷新校园数据</button></form>' +
+    (nativeApp && (saved & 1) ? '<button type="button" class="tinybtn" data-act="school-page-saved"' +
+      (disabled ? " disabled" : "") + '>使用已保存的密码</button>' : "") + summary +
     '<p class="foot">登录后刷新课表、考试安排和教务成绩；已设置宿舍时也更新电量。</p></section>';
+}
+
+function schoolSyncPage(f) {
+  const stage = f.stage || "正在连接学校…";
+  const logged = validSchoolAccount(activeSchoolAccount);
+  const steps = [
+    {label: "学校课表", active: /课表|考试/.test(stage)},
+    {label: "考试安排", active: /课表|考试/.test(stage)},
+    {label: "教务成绩", active: /成绩/.test(stage)},
+    {label: "宿舍电量", active: /电量/.test(stage),
+      waiting: dormPower.hasRoom() ? "" : "登录后在首页设置"},
+  ];
+  let finished = 0;
+  let active = 0;
+  const rows = steps.map(step => {
+    const entry = f.batchResult.find(([label]) => label === step.label);
+    if (entry) finished++;
+    if (!entry && step.active) active++;
+    const state = entry ? entry[1] : step.waiting || (step.active ? "同步中…" : "等待");
+    const cls = entry ? (/已刷新|已同步/.test(entry[1]) ? "done" : "warn") : step.active ? "active" : "pending";
+    return '<li class="' + cls + '"><span class="school-sync-name"><span class="school-sync-dot">' +
+      (cls === "done" ? "✓" : "") + '</span><span>' + esc(step.label) + '</span></span><strong>' +
+      esc(state) + '</strong></li>';
+  }).join("");
+  const percent = Math.max(6, Math.round(((finished + (active ? .5 : 0)) / Math.max(1, steps.length)) * 100));
+  return '<section class="card school-login-card school-sync-card" aria-busy="true">' +
+    '<div class="school-sync-head"><span class="school-sync-orb" aria-hidden="true"></span><div>' +
+    '<h1>' + (logged ? "登录成功，正在同步" : "正在登录校园账号") + "</h1>" +
+    '<p class="subtitle" role="status" aria-live="polite">' + esc(stage) + '</p></div></div>' +
+    '<div class="school-sync-bar" aria-hidden="true"><span style="width:' + percent + '%"></span></div>' +
+    '<ul class="school-sync-list">' + rows + '</ul>' +
+    '<p class="foot">同步完成后会自动进入「今天」页面，请不要关闭应用。</p></section>';
 }
 
 async function submitSchoolPage(credentials, manualSaved = false) {
@@ -2008,7 +2353,8 @@ async function submitSchoolPage(credentials, manualSaved = false) {
         f.user = "";
         got("home",false);
         const failed = f.batchResult.filter(([,state]) => state !== "已刷新").map(([label]) => label);
-        notice(failed.length ? "学校账号已登录 · " + failed.join("、") + "未刷新" : "学校账号已登录 · 校园数据已刷新", 6200);
+        notice(failed.length ? "学校账号已登录 · " + failed.join("、") + "未刷新" :
+          "学校账号已登录 · 校园数据已刷新", 6200);
       }
     }
   }
@@ -2080,7 +2426,7 @@ function accountForm(kind, issue = "", savedAccount = "", full = false, catalog 
     ${nativeApp && (kind === "chaoxing" || kind === "account")
       ? '<label class="setting-row profile-row profile-toggle remember-learning"><span>记住密码（加密保存在本机）</span><input name="rememberLearning" type="checkbox" role="switch"' +
         (remember ? ' checked' : '') + '></label>' : ''}
-    <button type="submit" class="account-submit">登录并同步</button>
+    <button type="submit" class="account-submit">${catalog ? "登录并选择课程" : "登录并同步"}</button>
     ${kind === "chaoxing" && (learningCredentialStatus() & 1)
       ? '<button type="button" class="tinybtn" data-act="learning-use-saved">用已保存凭据重新登录</button>' : ''}
     ${kind === "account" && (schoolCredentialStatus() & 1)
@@ -2090,6 +2436,11 @@ function accountForm(kind, issue = "", savedAccount = "", full = false, catalog 
 }
 document.addEventListener("submit", event => {
   const form = event.target;
+  if (form.matches(".water-login-form")) {
+    event.preventDefault();
+    water.action("water-login");
+    return;
+  }
   if (form.matches("[data-lib-search]")) {
     event.preventDefault();
     void library.search(true);
@@ -2150,7 +2501,9 @@ async function openAccount(kind, quiet = false, full = false) {
     linked && (schoolCredentialStatus() & 2));
   if (!quiet && (needsLogin || !linked) && !canResume) {
     const formKind = learning ? "chaoxing" : kind;
-    accountForm(formKind, needsLogin && linked ? "会话已失效，请重新登录" : "", learning ? "" : activeSchoolAccount || "", full);
+    // First learning login: fetch the course catalog and open “要同步的课程” instead of login settings.
+    const firstLearningLogin = learning && !savedHomeworkSelection() && learningCatalog.length === 0;
+    accountForm(formKind, needsLogin && linked ? "会话已失效，请重新登录" : "", learning ? "" : activeSchoolAccount || "", full, firstLearningLogin);
     return;
   }
   return runAccount(kind, null, quiet, full);
@@ -2289,7 +2642,8 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
       const status = kind === "account" ? schoolCredentialStatus() : learningCredentialStatus();
       notice(status & 4 ? "已开启保存。本次没存成功，可在下次输密码登录后查看状态。" : "无法开启密码保存，请重试");
     }
-    if (typeof data?.remembered === "boolean" && tab === "profile" && !$("dialog").open) showLoginSettings();
+    if (typeof data?.remembered === "boolean" && tab === "profile" && !$("dialog").open &&
+        !(catalog && kind === "chaoxing")) showLoginSettings();
     saveWidgets();
     if (!quiet && !syncProgressProfileOnly(kind)) notice((credentials ? "登录成功 · " : "") + providers[kind].success, 4200);
     return true;
@@ -2324,6 +2678,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
 }
 function clearSchoolData() {
   dormPower.clear();
+  libraryPersonal.clear();
   localStorage.setItem(schoolAccountsKey, JSON.stringify([...savedSchoolAccounts]));
   if (personal?.schoolLogin) {
     localStorage.removeItem("nynu-personal-week-v1");
@@ -2406,11 +2761,18 @@ function act(a) {
   if (a === "school-page-saved" && tab === "schoolLogin" && (schoolCredentialStatus() & 1)) { void submitSchoolPage(null,true); return; }
   if (a === "return-school-grades") { return; }
   if (a.startsWith("power-")) { dormPower.action(a); return; }
-  if (a === "libp-login") { window.CampusAccount?.verifyLibraryLogin?.(); return; }
+  if (a === "go-water") { got("water"); return; }
+  if (a === "go-ujing") { got("ujing"); return; }
+  if (a === "refresh-today-washers" && tab === "home") { void ujing.refreshToday(true); return; }
+  if (a === "refresh-today-water" && tab === "home") { water.refreshToday(); return; }
+  if (a.startsWith("ujing-")) { ujing.action(a); return; }
+  if (a.startsWith("water-")) { water.action(a); return; }
   if (a.startsWith("lib-")) { library.action(a); return; }
   if (a === "go-library") { got("library"); return; }
-  if (a === "go-library-personal" && tab === "library") { got("libraryPersonal"); return; }
-  if (a === "verify-library-login" && tab === "libraryPersonal") { window.CampusAccount?.verifyLibraryLogin?.(); return; }
+  if (a === "go-library-personal" && ["home", "library"].includes(tab)) {
+    libraryPersonalFromHome = tab === "home";
+    got("libraryPersonal"); return;
+  }
   if (tab === "libraryPersonal") {
     if (a === "toggle-library-renew-all") { libraryPersonal.toggleAll(); return; }
     if (a === "preview-library-renew") { libraryPersonal.previewRenew(); return; }
@@ -2418,7 +2780,7 @@ function act(a) {
     const loan = a.match(/^pick-library-renew-(\d+)$/);
     if (loan) { libraryPersonal.toggle(Number(loan[1])); return; }
   }
-  if (a === "sync-library-personal" && tab === "libraryPersonal") { libraryPersonal.sync(); return; }
+  if (a === "sync-library-personal") { libraryPersonal.sync(); return; }
   if (a === "desktop-widgets" && tab === "profile" && nativeApp) {
     openSheet("添加桌面小组件", '<p>也可以长按桌面空白处，在小组件列表中选择「南师一览」。</p>' +
       btn("今日课表 · 4×2", "pin-widget-today") + btn("本周课表 · 4×4", "pin-widget-week"));
@@ -2462,13 +2824,7 @@ function act(a) {
     manualSyncExpanded = !manualSyncExpanded;
     const trigger = document.querySelector('[data-act="manual-sync"]');
     const options = $("manual-sync-options");
-    trigger?.setAttribute("aria-expanded", String(manualSyncExpanded));
-    if (options) {
-      options.classList.toggle("expanded", manualSyncExpanded);
-      options.toggleAttribute("inert", !manualSyncExpanded);
-      if (manualSyncExpanded) options.removeAttribute("aria-hidden");
-      else options.setAttribute("aria-hidden", "true");
-    }
+    setDisclosureExpanded(trigger, options, manualSyncExpanded);
     updateSyncClocks();
     return;
   }
@@ -2569,6 +2925,7 @@ function act(a) {
     return;
   }
   if (a.startsWith("grade-filter-")) {
+    if (tab === "grades" && selectSwipeFilter(a)) return;
     gradeFilter = a.slice("grade-filter-".length);
     render();
     window.scrollTo(0, 0);
@@ -2611,15 +2968,31 @@ function act(a) {
     schoolLogin();
     return;
   }
-  if (a === "this-week" || a === "view-day" || a === "view-week") {
-    if (a === "this-week") {
-      week = usePersonal ? activePersonalWeek() : semesterWeek(zhDate()) || 1;
-      selectedColumn = null;
-    } else dailyView = a === "view-day";
+  if (a === "this-week") {
+    week = usePersonal ? activePersonalWeek() : semesterWeek(zhDate()) || 1;
+    selectedColumn = null;
     render();
     return;
   }
+  if (a === "view-day" || a === "view-week") {
+    const next = a === "view-day";
+    if (dailyView === next) return;
+    cancelPageSwipe();
+    const restoreFocus = document.activeElement?.dataset.act === a;
+    dailyView = next;
+    render();
+    if (restoreFocus) document.querySelector('[data-act="' + a + '"]')?.focus({preventScroll:true});
+    const content = $("main").querySelector(".tt-week-viewport .swipe-current");
+    if (content && !swipeMotion.matches) {
+      content.animate([
+        {opacity:.78, transform:"translate3d(" + (dailyView ? -14 : 14) + "px,0,0)"},
+        {opacity:1, transform:"translate3d(0,0,0)"}
+      ], {duration:245, easing:swipeEasing});
+    }
+    return;
+  }
   if (a === "due-today" || a.startsWith("filter-")) {
+    if (tab === "tasks" && selectSwipeFilter(a === "due-today" ? "filter-today" : a)) return;
     taskFilter = a === "due-today" ? "today" : a.slice(7);
     got("tasks");
     return;
@@ -2815,8 +3188,12 @@ window.dismissOrHome = () => {
     return true;
   }
   if (tab === "schoolLogin") return schoolLoginFlow.busy;
+  if (tab === "libraryDetail") {
+    library.backFromDetail();
+    return true;
+  }
   if (tab !== "home") {
-    got(tab === "libraryPersonal" ? "library" : "home");
+    got(tab === "libraryPersonal" && !libraryPersonalFromHome ? "library" : "home");
     return true;
   }
   return false;
@@ -2869,16 +3246,72 @@ window.accountRendererRecovered = kind => {
   else render();
 };
 const homeworkSweepIntervalMs = 6 * 60 * 60 * 1000;
+const learningInboxIntervalMs = 5 * 60 * 1000;
+const learningInboxAttemptKey = "nynu-learning-inbox-attempt-v1";
+const learningInboxFailureKey = "nynu-learning-inbox-failures-v1";
 const validInboxId = id => typeof id === "string" && /^[A-F0-9]{32}$/i.test(id);
+function inboxScopeKey(prefix) {
+  return prefix + ":" + (activeSchoolAccount || "") + ":" + (termStart(zhDate()) || "");
+}
+function inboxInterval() {
+  const failures = Number(localStorage.getItem(inboxScopeKey(learningInboxFailureKey))) || 0;
+  return learningInboxIntervalMs * Math.pow(2, Math.min(failures, 3));
+}
+function inboxDue() {
+  const last = Number(localStorage.getItem(inboxScopeKey(learningInboxAttemptKey))) || 0;
+  return Date.now() - last >= inboxInterval();
+}
+function markInboxAttempt() {
+  try { localStorage.setItem(inboxScopeKey(learningInboxAttemptKey), String(Date.now())); } catch {}
+}
+function noteInboxResult(ok) {
+  try {
+    const key = inboxScopeKey(learningInboxFailureKey);
+    if (ok) localStorage.removeItem(key);
+    else localStorage.setItem(key, String((Number(localStorage.getItem(key)) || 0) + 1));
+  } catch {}
+}
 window.learningInboxResult = data => inboxResult?.(data);
-async function checkLearningOnOpen(bridge, sweepDue) {
-  const epoch = learningSessionEpoch;
+async function readInboxData(bridge) {
+  markInboxAttempt();
+  const start = termStart(zhDate());
+  const cache = readAcademicCache(learningInboxKey);
+  const known = cache?.start === start && Array.isArray(cache.ids) ? cache.ids.filter(validInboxId) : [];
   const data = await new Promise(resolve => {
-    const timer = setTimeout(() => complete(null), 9500);
+    const timer = setTimeout(() => complete(null), 18000);
     const complete = result => { clearTimeout(timer); inboxResult = null; resolve(result); };
     inboxResult = complete;
-    try { bridge.checkLearningInbox(); } catch { complete(null); }
+    try { bridge.checkLearningInbox(JSON.stringify(known)); } catch { complete(null); }
   });
+  noteInboxResult(Array.isArray(data?.publications));
+  return data;
+}
+function saveInboxSeen(data) {
+  const rows = Array.isArray(data?.publications) ? data.publications.filter(row =>
+    validInboxId(row?.id) && (row.course || row.courseId || row.workId)) : null;
+  if (!rows) return;
+  const start = termStart(zhDate());
+  const cache = readAcademicCache(learningInboxKey);
+  const known = new Set(cache?.start === start && Array.isArray(cache.ids) ? cache.ids.filter(validInboxId) : []);
+  try {
+    localStorage.setItem(learningInboxKey, JSON.stringify({
+      start, ids: [...new Set([...rows.map(row => row.id), ...known])].slice(0, 200)
+    }));
+  } catch {}
+}
+async function checkLearningOnOpen(bridge, sweepDue, inboxIsDue) {
+  const epoch = learningSessionEpoch;
+  if (sweepDue) {
+    // Full sweep must not wait for the inbox; read it afterwards only to mark notices seen.
+    if (!await runAccount("chaoxing", null, true)) return;
+    if (inboxIsDue && epoch === learningSessionEpoch) {
+      const data = await readInboxData(bridge);
+      if (epoch === learningSessionEpoch) saveInboxSeen(data);
+    }
+    return;
+  }
+  if (!inboxIsDue) return;
+  const data = await readInboxData(bridge);
   if (epoch !== learningSessionEpoch || !autoSync || document.hidden || connection || loggingOut ||
       !learningConnected || loginRequired.has("learning")) return;
   const rows = Array.isArray(data?.publications) ? data.publications.filter(row =>
@@ -2887,19 +3320,30 @@ async function checkLearningOnOpen(bridge, sweepDue) {
   const start = termStart(zhDate());
   const known = new Set(cache?.start === start && Array.isArray(cache.ids) ? cache.ids.filter(validInboxId) : []);
   const hints = [...new Set((rows || []).filter(row => !known.has(row.id)).map(row => row.course))];
-  if (sweepDue) {
-    if (!await runAccount("chaoxing", null, true)) return;
-  } else if (hints.length) {
+  const deadlineUnknown = (rows || []).some(row => row.kind === "deadline" && !row.course);
+  let handled = false;
+  if (hints.length) {
     // A targeted refresh requires a current-term baseline; otherwise the normal sweep seeds it.
-    if (!start || homework?.start !== start || !await runAccount("chaoxing", null, true, false, false, false, hints)) return;
+    if (!start || homework?.start !== start) return;
+    if (!await runAccount("chaoxing", null, true, false, false, false, hints)) return;
+    handled = true;
+  } else if (deadlineUnknown) {
+    if (!start || homework?.start !== start) return;
+    // A deadline notice without a usable course: scan the user's selected courses as a fallback.
+    if (!await runAccount("chaoxing", null, true)) return;
+    handled = true;
+  } else {
+    handled = true;
   }
-  if (rows && epoch === learningSessionEpoch) {
-    try { localStorage.setItem(learningInboxKey, JSON.stringify({start,ids:[...new Set([...rows.map(r=>r.id),...known])].slice(0,200)})); } catch {}
-  }
+  if (handled && rows && epoch === learningSessionEpoch) saveInboxSeen(data);
 }
 function refreshVisibleData() {
   const bridge = window.CampusAccount;
   if (tab === "schoolLogin" || schoolLoginFlow.busy || bridge?.restoringAfterRendererExit?.()) return;
+  if (tab === "home" && !document.hidden && !$("dialog").open) {
+    water.refreshToday();
+    void ujing.refreshToday();
+  }
   if (!autoSync || !liveWork || document.hidden || connection || loggingOut || $("dialog").open ||
       !learningConnected || loginRequired.has("learning")) return;
   const lastSweep = homework?.sweepAt ?? homework?.synced ?? 0;
@@ -2908,9 +3352,10 @@ function refreshVisibleData() {
     if (Number.isFinite(openedAt) && openedAt > 0 && !inboxResult) {
       const sweepDue = !lastSweep || homework?.start !== termStart(zhDate()) ||
         openedAt - lastSweep >= homeworkSweepIntervalMs;
-      if ((typeof bridge.checkLearningInbox === "function" || sweepDue) && bridge.claimHomeworkSweepForOpen(openedAt)) {
-        if (typeof bridge.checkLearningInbox === "function") void checkLearningOnOpen(bridge, sweepDue);
-        else runAccount("chaoxing", null, true);
+      const inboxIsDue = typeof bridge.checkLearningInbox === "function" && inboxDue();
+      if ((inboxIsDue || sweepDue) && bridge.claimHomeworkSweepForOpen(openedAt)) {
+        if (typeof bridge.checkLearningInbox === "function") void checkLearningOnOpen(bridge, sweepDue, inboxIsDue);
+        else if (sweepDue) runAccount("chaoxing", null, true);
       }
     }
     return;

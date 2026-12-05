@@ -1,6 +1,8 @@
 package cn.nynu.campusdemo;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.webkit.JavascriptInterface;
@@ -27,12 +29,43 @@ public class MainActivity extends Activity {
     private LibrarySync librarySync;
     private static final int LIBRARY_SYNC = 141;
     private static final int LIBRARY_RENEW = 142;
+    private static final int UJING_BLE_REQUEST = 143;
     private String libraryRequest = "";
     private String libraryRenewRequest = "";
     private WebView libraryScreen;
+    private UjingBle ujingBle;
+    private String ujingBleId;
+    private JSONObject ujingBleArgs;
 
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != UJING_BLE_REQUEST) return;
+        String id = ujingBleId;
+        JSONObject args = ujingBleArgs;
+        ujingBleId = null;
+        ujingBleArgs = null;
+        if (id == null || args == null) return;
+        boolean granted = grantResults != null && grantResults.length > 0;
+        if (granted) for (int result : grantResults) if (result != android.content.pm.PackageManager.PERMISSION_GRANTED) granted = false;
+        if (granted) { if (mainBridge != null) mainBridge.startUjingBle(id, args); }
+        else if (mainBridge != null) mainBridge.ujingBleResult(id, null, "需要蓝牙权限才能启动洗衣机");
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == FILE_PICKER) {
+            android.net.Uri[] picked = null;
+            if (resultCode == RESULT_OK) {
+                if (data != null && data.getData() != null) {
+                    picked = new android.net.Uri[]{ data.getData() };
+                } else {
+                    java.io.File shot = new java.io.File(getCacheDir(), "shot.jpg");
+                    if (shot.isFile() && shot.length() > 0)
+                        picked = new android.net.Uri[]{ android.net.Uri.parse("content://" + getPackageName() + ".updates/shot.jpg") };
+                }
+            }
+            if (filePicker != null) { filePicker.onReceiveValue(picked); filePicker = null; }
+            return;
+        }
         if (requestCode == LIBRARY_RENEW && !libraryRenewRequest.isEmpty()) {
             String renewId = libraryRenewRequest;
             WebView renewOrigin = libraryScreen;
@@ -70,14 +103,24 @@ public class MainActivity extends Activity {
         }
         origin.evaluateJavascript("window.libraryPersonalResult?.(" + JSONObject.quote(id) + "," + response + ")", null);
     }
-    private LearningVault learningVault, schoolVault;
+    private LearningVault learningVault, schoolVault, ilifeVault, ujingVault;
+    private android.webkit.ValueCallback<android.net.Uri[]> filePicker;
+    private static final int FILE_PICKER = 77;
     LearningVault learningVault() { return learningVault; }
     LearningVault schoolVault() { return schoolVault; }
+    LearningVault ilifeVault() { return ilifeVault; }
+    LearningVault ujingVault() { return ujingVault; }
     private boolean clearingSession;
     private String interruptedSync = "";
     private volatile String powerRequest = "";
     private long lastRendererRecovery = -1;
     private volatile boolean restoringRenderer;
+    /** 同一时间只允许一轮积分任务；跨 WebView 重建仍然有效。 */
+    private volatile boolean pointsRunning;
+
+    private static final class PointsError extends Exception {
+        PointsError(String message) { super(message); }
+    }
     // Opening time is transient; the six-hour baseline lives in the successful sync snapshot.
     private long foregroundOpenedAt;
     private boolean foregroundSweepClaimed;
@@ -97,12 +140,49 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    private boolean ujingCheckoutEnabled() {
+        return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean bringAlipayTaskToFront() {
+        try {
+            android.app.ActivityManager manager =
+                    (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            java.util.List<android.app.ActivityManager.RunningTaskInfo> tasks = manager.getRunningTasks(30);
+            android.app.ActivityManager.RunningTaskInfo fallback = null;
+            for (android.app.ActivityManager.RunningTaskInfo task : tasks) {
+                android.content.ComponentName top = task.topActivity != null
+                        ? task.topActivity : task.baseActivity;
+                if (top == null || !"com.eg.android.AlipayGphone".equals(top.getPackageName())) continue;
+                if (top.getClassName().contains("XRiverActivity")) {
+                    manager.moveTaskToFront(task.id, 0);
+                    return true;
+                }
+                if (fallback == null) fallback = task;
+            }
+            if (fallback != null) {
+                manager.moveTaskToFront(fallback.id, 0);
+                return true;
+            }
+        } catch (Exception ignored) { }
+        return false;
+    }
+
     public final class AccountBridge {
         @JavascriptInterface public long homeworkForegroundOpenedAt() { return homeworkForegroundTime(); }
         @JavascriptInterface public boolean claimHomeworkSweepForOpen(long openedAt) {
             return claimHomeworkSweep(openedAt);
         }
-        @JavascriptInterface public void checkLearningInbox() {
+        @JavascriptInterface public void checkLearningInbox(String seenJson) {
+            final java.util.Set<String> seen = new java.util.HashSet<>();
+            try {
+                org.json.JSONArray ids = new org.json.JSONArray(seenJson == null ? "[]" : seenJson);
+                for (int i = 0; i < ids.length() && i < 500; i++) {
+                    String id = ids.optString(i);
+                    if (id.matches("[A-Fa-f0-9]{32}")) seen.add(id);
+                }
+            } catch (Exception ignored) { }
             runOnUiThread(() -> {
                 if (screen == null || !"file:///android_asset/index.html".equals(screen.getUrl()) || isFinishing()) return;
                 final WebView origin = screen;
@@ -111,7 +191,7 @@ public class MainActivity extends Activity {
                     if (screen == origin && !isDestroyed() && !isFinishing()) {
                         origin.evaluateJavascript("window.learningInboxResult?.(" + data + ")", null);
                     }
-                });
+                }, seen);
             });
         }
         @JavascriptInterface public boolean restoringAfterRendererExit() { return restoringRenderer; }
@@ -296,6 +376,658 @@ public class MainActivity extends Activity {
             });
         }
 
+        @JavascriptInterface public void ujingCall(String id, String op, String params) {
+            if (mainBridge != this || id == null || !id.matches("[A-Za-z0-9_-]{1,64}")
+                    || op == null || params == null || params.length() > 4096) {
+                return;
+            }
+            final JSONObject args;
+            try { args = new JSONObject(params); } catch (org.json.JSONException e) { return; }
+            new Thread(() -> {
+                JSONObject data = new JSONObject();
+                String issue = "";
+                String alipayUrl = "";
+                try {
+                    android.content.SharedPreferences prefs = getSharedPreferences("ujing", MODE_PRIVATE);
+                    data.put("checkoutEnabled", ujingCheckoutEnabled());
+                    String token = "", phone = "";
+                    String[] pair = ujingVault == null ? null : ujingVault.read();
+                    if (pair != null) { phone = pair[0] == null ? "" : pair[0]; token = pair[1] == null ? "" : pair[1]; }
+                    if (pair != null) java.util.Arrays.fill(pair, null);
+                    JSONObject result = null;
+                    switch (op) {
+                        case "session":
+                            data.put("loggedIn", !token.isEmpty()).put("phone", phone)
+                                    .put("serviceSubjectId", token.isEmpty() ? "" : prefs.getString("serviceSubjectId", ""))
+                                    .put("orderId", token.isEmpty() ? "" : prefs.getString("orderId", ""))
+                                    .put("deviceId", token.isEmpty() ? "" : prefs.getString("orderDeviceId", ""))
+                                    .put("storeId", token.isEmpty() ? "" : prefs.getString("orderStoreId", ""))
+                                    .put("deviceTypeId", token.isEmpty() ? 0 : prefs.getInt("orderDeviceTypeId", 0))
+                                    .put("macAddress", token.isEmpty() ? "" : prefs.getString("orderMacAddress", ""))
+                                    .put("moduleType", token.isEmpty() ? -1 : prefs.getInt("orderModuleType", -1))
+                                    .put("orderPending", !token.isEmpty() && prefs.getBoolean("orderPending", false));
+                            break;
+                        case "sendCode": {
+                            String target = args.optString("phone");
+                            if (!target.matches("1[0-9]{10}")) { issue = "请输入 11 位手机号"; break; }
+                            result = UjingApi.sendCaptcha(target);
+                            break;
+                        }
+                        case "login": {
+                            String target = args.optString("phone");
+                            String captcha = args.optString("code");
+                            if (!target.matches("1[0-9]{10}") || !captcha.matches("[0-9]{4,8}")) {
+                                issue = "请检查手机号和短信验证码"; break;
+                            }
+                            result = UjingApi.login(target, captcha);
+                            if (!UjingApi.succeeded(result)) break;
+                            JSONObject account = result.optJSONObject("data");
+                            String newToken = account == null || account.isNull("token") ? "" : account.optString("token");
+                            if (newToken.isEmpty()) { issue = "登录没有返回凭证"; break; }
+                            if (ujingVault == null || !ujingVault.save(target, newToken)) {
+                                issue = "登录凭证未能保存，请重试"; break;
+                            }
+                            String subjectId = account.isNull("serviceSubjectId") ? "" : account.optString("serviceSubjectId");
+                            if (!target.equals(phone) && !phone.isEmpty()) clearUjingOrder(prefs).apply();
+                            prefs.edit().putString("serviceSubjectId", subjectId).apply();
+                            data.put("loggedIn", true).put("phone", target).put("serviceSubjectId", subjectId)
+                                    .put("orderId", prefs.getString("orderId", ""))
+                                    .put("deviceId", prefs.getString("orderDeviceId", ""))
+                                    .put("orderPending", prefs.getBoolean("orderPending", false));
+                            break;
+                        }
+                        case "logout":
+                            if (ujingVault != null && !ujingVault.forget()) { issue = "退出登录失败，请重试"; break; }
+                            clearUjingOrder(prefs).remove("serviceSubjectId").apply();
+                            data.put("loggedIn", false);
+                            break;
+                        case "reopenAlipay": {
+                            if (!ujingCheckoutEnabled()) { issue = "U净当前为查询模式"; break; }
+                            if (token.isEmpty()) { data.put("loggedIn", false); issue = "请先登录 U净"; break; }
+                            String orderId = args.optString("orderId");
+                            if (!validUjingOrder(orderId)) { issue = "订单编号无效"; break; }
+                            String saved = prefs.getString("orderAlipayUrl", "");
+                            if (saved.isEmpty() || !orderId.equals(prefs.getString("orderAlipayOrder", ""))) {
+                                String subject = prefs.getString("orderServiceSubjectId", prefs.getString("serviceSubjectId", ""));
+                                String deviceId = prefs.getString("orderDeviceId", "");
+                                if (!subject.isEmpty() && deviceId.matches("[A-Za-z0-9_-]{1,128}")) {
+                                    JSONObject again = UjingApi.alipay(token, orderId, subject, deviceId);
+                                    if (UjingApi.succeeded(again)) {
+                                        JSONObject data2 = again.optJSONObject("data");
+                                        JSONObject info = data2 == null ? null : data2.optJSONObject("payInfo");
+                                        if (info == null) info = data2;
+                                        saved = info == null ? "" : info.optString("url", "");
+                                        if (!saved.isEmpty()) {
+                                            prefs.edit().putString("orderAlipayUrl", saved)
+                                                    .putString("orderAlipayOrder", orderId).apply();
+                                        }
+                                    }
+                                }
+                            }
+                            if (saved.isEmpty()) {
+                                data.put("bringAlipayTask", true);
+                                break;
+                            }
+                            alipayUrl = saved;
+                            break;
+                        }
+                        case "scan":
+                        case "washerStatus":
+                        case "programs":
+                        case "buildingStores":
+                        case "eastNearbyStores":
+                        case "storeAvailability":
+                        case "orderDetail":
+                        case "createOrder":
+                        case "alipay":
+                        case "payStatus": {
+                            if (!ujingCheckoutEnabled() && ("createOrder".equals(op) || "alipay".equals(op) || "payStatus".equals(op))) {
+                                issue = "U净当前为查询模式";
+                                break;
+                            }
+                            if (token.isEmpty()) { data.put("loggedIn", false); issue = "请先登录 U净"; break; }
+                            JSONObject payload;
+                            if ("scan".equals(op) || "washerStatus".equals(op)) {
+                                String qr = args.optString("qrCode").trim();
+                                if (qr.isEmpty() || qr.length() > 2048 || qr.matches("(?s).*[\\p{Cntrl}].*")) {
+                                    issue = "请扫描洗衣机上的二维码"; break;
+                                }
+                                result = UjingApi.scan(token, qr);
+                                JSONObject body = result.optJSONObject("data");
+                                payload = body == null ? null : body.optJSONObject("result");
+                                if (UjingApi.succeeded(result) && payload != null) {
+                                    String deviceId = payload.optString("deviceId");
+                                    String found = payload.optString("orderId");
+                                    if ("washerStatus".equals(op)) {
+                                        payload = new JSONObject().put("deviceId", deviceId)
+                                                .put("hasOrder", validUjingOrder(found))
+                                                .put("createOrderEnabled", payload.opt("createOrderEnabled"))
+                                                .put("reason", payload.optString("reason"));
+                                    } else if (validUjingOrder(found) && !deviceId.isEmpty()) {
+                                        prefs.edit().putString("orderId", found).putString("orderDeviceId", deviceId)
+                                                .putString("orderStoreId", payload.optString("storeId", prefs.getString("orderStoreId", "")))
+                                                .putInt("orderDeviceTypeId", payload.optInt("deviceTypeId", prefs.getInt("orderDeviceTypeId", 0)))
+                                                .putString("orderMacAddress", payload.optString("macAddress", prefs.getString("orderMacAddress", "")))
+                                                .putInt("orderModuleType", payload.optInt("moduleType", prefs.getInt("orderModuleType", -1)))
+                                                .remove("orderPending").apply();
+                                    } else if (prefs.getBoolean("orderPending", false)
+                                            && deviceId.equals(prefs.getString("orderDeviceId", ""))
+                                            && payload.optBoolean("createOrderEnabled", false)) {
+                                        clearUjingOrder(prefs).apply();
+                                    }
+                                    if ("scan".equals(op)) data.put("orderPending", prefs.getBoolean("orderPending", false));
+                                }
+                            } else if ("buildingStores".equals(op) || "eastNearbyStores".equals(op)) {
+                                if ("eastNearbyStores".equals(op)) {
+                                    result = UjingApi.eastNearbyStores(token);
+                                } else {
+                                    String keyword = args.optString("keyword").trim();
+                                    if (!keyword.matches("(?:[东中西]区-?)?[1-9][0-9]{0,2}[A-Z]?")) {
+                                        issue = "请先选择具体宿舍楼"; break;
+                                    }
+                                    result = UjingApi.buildingStores(token, keyword);
+                                }
+                                payload = result.optJSONObject("data");
+                                if (payload != null) {
+                                    org.json.JSONArray source = payload.optJSONArray("storeList");
+                                    if (source != null) {
+                                        org.json.JSONArray stores = new org.json.JSONArray();
+                                        for (int i = 0; i < source.length(); i++) {
+                                            JSONObject entry = source.optJSONObject(i);
+                                            if (entry == null || entry.isNull("id")) continue;
+                                            stores.put(new JSONObject().put("id", entry.optString("id"))
+                                                    .put("name", entry.optString("name", ""))
+                                                    .put("distance", entry.optString("distance", ""))
+                                                    .put("storeInfo", entry.optJSONArray("storeInfo")));
+                                        }
+                                        payload = new JSONObject().put("storeList", stores);
+                                    }
+                                }
+                            } else if ("storeAvailability".equals(op)) {
+                                String storeId = args.optString("storeId");
+                                if (!storeId.matches("[A-Za-z0-9_-]{1,128}")) { issue = "洗衣房编号无效"; break; }
+                                result = UjingApi.storeAvailability(token, storeId, args.optInt("deviceTypeId", 0),
+                                        args.optString("name", ""));
+                                payload = result.optJSONObject("data");
+                                if (payload != null) payload = new JSONObject().put("devices", payload.optJSONArray("devices"));
+                            } else if ("programs".equals(op)) {
+                                String deviceId = args.optString("deviceId");
+                                if (!deviceId.matches("[A-Za-z0-9_-]{1,128}")) { issue = "洗衣机编号无效"; break; }
+                                result = UjingApi.programs(token, deviceId);
+                                payload = result.optJSONObject("data");
+                            } else if ("createOrder".equals(op)) {
+                                String deviceId = args.optString("deviceId");
+                                String storeId = args.optString("storeId");
+                                int deviceType = args.optInt("deviceTypeId", 0);
+                                long modelId = args.optLong("washModelId", 0);
+                                int temperature = args.optInt("washTemperatureId", 0);
+                                String subjectId = args.optString("serviceSubjectId", prefs.getString("serviceSubjectId", ""));
+                                String macAddress = args.optString("macAddress", "");
+                                int moduleType = args.optInt("moduleType", -1);
+                                if (!deviceId.matches("[A-Za-z0-9_-]{1,128}") || !storeId.matches("[A-Za-z0-9_-]{1,128}")
+                                        || deviceType <= 0 || modelId <= 0 || temperature < 0 || temperature > 4) {
+                                    issue = "设备或档位信息不完整，请重新扫码"; break;
+                                }
+                                JSONObject body = new JSONObject().put("type", 1).put("deviceId", deviceId)
+                                        .put("deviceTypeId", deviceType).put("deviceWashModelId", modelId).put("storeId", storeId);
+                                if (temperature != 0) body.put("washTemperatureId", temperature);
+                                synchronized (prefs) {
+                                    if (prefs.getBoolean("orderPending", false) || validUjingOrder(prefs.getString("orderId", ""))) {
+                                        issue = "还有待确认的订单，请先查询订单状态"; break;
+                                    }
+                                    if (!prefs.edit().putBoolean("orderPending", true).putString("orderDeviceId", deviceId)
+                                            .putString("orderStoreId", storeId).putInt("orderDeviceTypeId", deviceType)
+                                            .putString("orderMacAddress", macAddress).putInt("orderModuleType", moduleType)
+                                            .putString("orderServiceSubjectId", subjectId).commit()) {
+                                        issue = "无法记录下单状态，请稍后重试"; break;
+                                    }
+                                }
+                                result = UjingApi.createOrder(token, body);
+                                payload = result.optJSONObject("data");
+                                String created = payload == null ? "" : payload.optString("orderId");
+                                if (UjingApi.succeeded(result) && validUjingOrder(created)) {
+                                    prefs.edit().putString("orderId", created).putString("orderDeviceId", deviceId)
+                                            .putString("orderStoreId", storeId).putInt("orderDeviceTypeId", deviceType)
+                                            .putString("orderMacAddress", macAddress).putInt("orderModuleType", moduleType)
+                                            .putString("orderServiceSubjectId", subjectId).remove("orderPending").apply();
+                                } else {
+                                    String reason = UjingApi.succeeded(result) ? "" : UjingApi.describe(
+                                            result.optInt("code", -999), result.optString("msg"));
+                                    issue = (reason.isEmpty() ? "下单结果未确认" : reason) + "，请重新扫码查询已有订单";
+                                }
+                            } else {
+                                String orderId = args.optString("orderId");
+                                if (!validUjingOrder(orderId)) { issue = "订单编号无效"; break; }
+                                if ("alipay".equals(op)) {
+                                    String deviceId = args.optString("deviceId");
+                                    String subjectId = args.optString("serviceSubjectId", prefs.getString("serviceSubjectId", ""));
+                                    if (!deviceId.matches("[A-Za-z0-9_-]{1,128}") || !subjectId.matches("[A-Za-z0-9_-]{1,128}")) {
+                                        issue = "订单缺少支付所需信息，请重新扫码"; break;
+                                    }
+                                    try { getPackageManager().getPackageInfo("com.eg.android.AlipayGphone", 0); }
+                                    catch (android.content.pm.PackageManager.NameNotFoundException error) {
+                                        issue = "这台设备未安装支付宝"; break;
+                                    }
+                                    result = UjingApi.alipay(token, orderId, subjectId, deviceId);
+                                } else if ("payStatus".equals(op)) {
+                                    result = UjingApi.lastPayStatus(token, orderId);
+                                } else {
+                                    result = UjingApi.orderDetail(token, orderId);
+                                }
+                                payload = result.optJSONObject("data");
+                                if (UjingApi.succeeded(result) && payload != null && "alipay".equals(op)) {
+                                    JSONObject info = payload.optJSONObject("payInfo");
+                                    if (info == null) info = payload;
+                                    alipayUrl = info.optString("url", "");
+                                    if (!alipayUrl.isEmpty()) {
+                                        prefs.edit().putString("orderAlipayUrl", alipayUrl)
+                                                .putString("orderAlipayOrder", orderId).apply();
+                                    }
+                                    String orderInfo = info.optString("orderInfo", "");
+                                    boolean hasOrderInfo = payload.optBoolean("hasOrderInfo", false) || !orderInfo.isEmpty();
+                                    boolean query = payload.optBoolean("skipPay", false)
+                                            || payload.optBoolean("jumpToQuery", false);
+                                    payload = new JSONObject().put("confirming", query).put("opened", false)
+                                            .put("channel", payload.optString("channel", ""))
+                                            .put("hasOrderInfo", hasOrderInfo);
+                                    if (alipayUrl.isEmpty() && !query) {
+                                        issue = hasOrderInfo
+                                                ? "U净只返回了支付宝订单串，当前版本无法直接拉起；请用官方 App 完成支付"
+                                                : "U净未返回可拉起的支付宝链接，请在 U净官方 App 完成这笔订单";
+                                    }
+                                }
+                                if (UjingApi.succeeded(result) && payload != null && "orderDetail".equals(op)
+                                        && orderId.equals(prefs.getString("orderId", ""))
+                                        && terminalUjingOrder(payload.optInt("status", -1))) {
+                                    clearUjingOrder(prefs).apply();
+                                }
+                            }
+                            if (result.optInt("code", -999) == 401) {
+                                String[] current = ujingVault == null ? null : ujingVault.read();
+                                if (current != null && token.equals(current[1])) {
+                                    ujingVault.forget();
+                                    clearUjingOrder(prefs).remove("serviceSubjectId").apply();
+                                }
+                                if (current != null) java.util.Arrays.fill(current, null);
+                                data.put("loggedIn", false);
+                            } else if (UjingApi.succeeded(result)) {
+                                if (payload == null) issue = "U净返回的数据缺少必要信息";
+                                else {
+                                    if ("scan".equals(op)) payload.remove("mobile");
+                                    if ("programs".equals(op)) payload.remove("storeMobile");
+                                    for (String identifier : new String[]{"orderId", "deviceId", "storeId", "serviceSubjectId"}) {
+                                        if (!payload.isNull(identifier)) payload.put(identifier, payload.optString(identifier));
+                                    }
+                                    data.put("result", payload);
+                                }
+                            }
+                            break;
+                        }
+                        default:
+                            issue = "当前操作暂未开放";
+                    }
+                    if (issue.isEmpty() && result != null && !UjingApi.succeeded(result)) {
+                        issue = UjingApi.describe(result.optInt("code", -999), result.optString("msg"));
+                    }
+                } catch (Exception error) {
+                    issue = "网络异常，请稍后重试";
+                }
+                final String problem = issue == null ? "" : issue;
+                final String paymentLink = alipayUrl;
+                runOnUiThread(() -> {
+                    if (mainBridge != this || screen == null || isDestroyed() || isFinishing()) return;
+                    String finalProblem = problem;
+                    if (finalProblem.isEmpty() && !paymentLink.isEmpty()) {
+                        try {
+                            android.net.Uri link = android.net.Uri.parse(paymentLink);
+                            String scheme = link.getScheme() == null ? "" : link.getScheme().toLowerCase(java.util.Locale.ROOT);
+                            String host = link.getHost() == null ? "" : link.getHost().toLowerCase(java.util.Locale.ROOT);
+                            if (paymentLink.length() > 8192) {
+                                finalProblem = "U净返回的支付链接过长";
+                            } else if ("alipays".equals(scheme)) {
+                                startActivity(new Intent(Intent.ACTION_VIEW, link).setPackage("com.eg.android.AlipayGphone"));
+                                data.put("opened", true);
+                            } else if ("https".equals(scheme) && host.endsWith(".alipay.com")) {
+                                startActivity(new Intent(Intent.ACTION_VIEW, link));
+                                data.put("opened", true);
+                            } else {
+                                finalProblem = "U净返回的支付链接不可用";
+                            }
+                        } catch (android.content.ActivityNotFoundException | SecurityException | IllegalArgumentException
+                                 | org.json.JSONException e) {
+                            finalProblem = "无法打开支付宝，请查看原订单后重试";
+                        }
+                    }
+                    if (finalProblem.isEmpty() && data.optBoolean("bringAlipayTask", false)) {
+                        try {
+                            if (!bringAlipayTaskToFront()) {
+                                Intent launch = getPackageManager().getLaunchIntentForPackage("com.eg.android.AlipayGphone");
+                                if (launch == null) finalProblem = "这台设备未安装支付宝";
+                                else { startActivity(launch); data.put("opened", true); }
+                            } else {
+                                data.put("opened", true);
+                            }
+                        } catch (Exception e) {
+                            finalProblem = "无法切回支付宝";
+                        }
+                    }
+                    screen.evaluateJavascript("window.ujingResult?.(" + org.json.JSONObject.quote(id) + ","
+                            + data + "," + org.json.JSONObject.quote(finalProblem) + ")", null);
+                });
+            }).start();
+        }
+
+        @JavascriptInterface public void ujingBleStart(String id, String params) {
+            if (!ujingCheckoutEnabled() || id == null || !id.matches("[A-Za-z0-9_-]{1,64}")
+                    || params == null || params.length() > 4096) return;
+            final JSONObject args;
+            try { args = new JSONObject(params); } catch (org.json.JSONException error) { return; }
+            runOnUiThread(() -> {
+                if (ujingBle != null) { ujingBleResult(id, null, "蓝牙正在启动，请稍候"); return; }
+                String[] missing = missingUjingBlePermissions();
+                if (missing.length > 0) {
+                    ujingBleId = id;
+                    ujingBleArgs = args;
+                    requestPermissions(missing, UJING_BLE_REQUEST);
+                    return;
+                }
+                startUjingBle(id, args);
+            });
+        }
+
+        private String[] missingUjingBlePermissions() {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                java.util.ArrayList<String> missing = new java.util.ArrayList<>();
+                if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    missing.add(android.Manifest.permission.BLUETOOTH_SCAN);
+                if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    missing.add(android.Manifest.permission.BLUETOOTH_CONNECT);
+                return missing.toArray(new String[0]);
+            }
+            return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ? new String[0] : new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION};
+        }
+
+        private void startUjingBle(String id, JSONObject args) {
+            String deviceId = args.optString("deviceId");
+            String mac = args.optString("macAddress");
+            String orderId = args.optString("orderId");
+            int moduleType = args.optInt("moduleType", -1);
+            if (!deviceId.matches("[A-Za-z0-9_-]{1,128}") || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+                    || !validUjingOrder(orderId)) {
+                ujingBleResult(id, null, "洗衣机或订单信息不完整，请重新扫码"); return;
+            }
+            String token = "";
+            String[] pair = ujingVault == null ? null : ujingVault.read();
+            if (pair != null) token = pair[1] == null ? "" : pair[1];
+            if (pair != null) java.util.Arrays.fill(pair, null);
+            if (token.isEmpty()) { ujingBleResult(id, null, "U净登录已过期，请重新登录"); return; }
+            final String accessToken = token;
+            ujingBle = new UjingBle(MainActivity.this, accessToken, deviceId, mac, moduleType, orderId, (data, error) -> {
+                ujingBle = null;
+                ujingBleResult(id, data, error);
+            });
+            ujingBle.start();
+        }
+
+        private void ujingBleResult(String id, JSONObject data, String error) {
+            runOnUiThread(() -> {
+                if (screen == null || isDestroyed() || isFinishing()) return;
+                screen.evaluateJavascript("window.ujingBleResult?.(" + JSONObject.quote(id) + ","
+                        + (data == null ? "null" : data.toString()) + ","
+                        + JSONObject.quote(error == null ? "" : error) + ")", null);
+            });
+        }
+
+        private android.content.SharedPreferences.Editor clearUjingOrder(android.content.SharedPreferences prefs) {
+            return prefs.edit().remove("orderId").remove("orderDeviceId").remove("orderPending")
+                    .remove("orderStoreId").remove("orderDeviceTypeId").remove("orderMacAddress")
+                    .remove("orderModuleType").remove("orderServiceSubjectId")
+                    .remove("orderAlipayUrl").remove("orderAlipayOrder");
+        }
+
+        private boolean validUjingOrder(String id) {
+            return id.matches("[0-9]{1,32}") && !id.matches("0+");
+        }
+
+        private boolean terminalUjingOrder(int status) {
+            return status >= 50 && status <= 54;
+        }
+
+        @JavascriptInterface public void ilifeCall(String id, String op, String params) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}") || op == null || params == null) return;
+            final org.json.JSONObject args;
+            try { args = new org.json.JSONObject(params); } catch (org.json.JSONException e) { return; }
+            new Thread(() -> {
+                org.json.JSONObject data = new org.json.JSONObject();
+                String issue = "";
+                try {
+                    String token = "";
+                    String phone = "";
+                    String[] pair = ilifeVault == null ? null : ilifeVault.read();
+                    if (pair != null) { phone = pair[0] == null ? "" : pair[0]; token = pair[1] == null ? "" : pair[1]; }
+                    if (pair != null) java.util.Arrays.fill(pair, null);
+                    switch (op) {
+                        case "session": {
+                            data.put("loggedIn", !token.isEmpty()).put("phone", phone);
+                            break;
+                        }
+                        case "sendCode": {
+                            org.json.JSONObject r = IlifeApi.sendCode(args.optString("phone"), args.optString("captcha"), args.optString("seed"));
+                            issue = IlifeApi.describe(r.optInt("code", -999), r.optString("msg"));
+                            break;
+                        }
+                        case "login": {
+                            String target = args.optString("phone");
+                            org.json.JSONObject r = IlifeApi.login(target, args.optString("sms"));
+                            int code = r.optInt("code", -999);
+                            if (code == 0) {
+                                org.json.JSONObject al = r.optJSONObject("data") == null ? new org.json.JSONObject()
+                                        : r.optJSONObject("data").optJSONObject("al");
+                                String newToken = al == null ? "" : al.optString("token");
+                                String uid = al == null ? "" : al.optString("uid");
+                                if (newToken.isEmpty()) { issue = "登录没有返回凭证，请重试"; break; }
+                                if (ilifeVault != null) ilifeVault.save(target, newToken);
+                                if (!uid.isEmpty()) {
+                                    getSharedPreferences("ilife", MODE_PRIVATE).edit()
+                                            .putString("uid", uid).apply();
+                                }
+                                data.put("loggedIn", true).put("phone", target).put("uid", uid);
+                            } else {
+                                issue = IlifeApi.describe(code, r.optString("msg"));
+                            }
+                            break;
+                        }
+                        case "logout": {
+                            if (ilifeVault != null) ilifeVault.forget();
+                            data.put("loggedIn", false);
+                            break;
+                        }
+                        case "status": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            org.json.JSONObject r = IlifeApi.deviceStatus(args.optString("did"), token);
+                            int code = r.optInt("code", -999);
+                            if (code != 0) { issue = IlifeApi.describe(code, r.optString("msg")); break; }
+                            org.json.JSONObject d = r.optJSONObject("data");
+                            org.json.JSONObject dev = d == null ? null : d.optJSONObject("device");
+                            org.json.JSONObject gene = dev == null ? null : dev.optJSONObject("gene");
+                            double reading = gene == null ? Double.NaN : gene.optDouble("out");
+                            data.put("online", dev == null ? JSONObject.NULL : dev.opt("status"))
+                                .put("running", gene == null ? 0 : gene.optInt("status"))
+                                .put("out", Double.isFinite(reading) ? reading : JSONObject.NULL)
+                                .put("prepay", d != null && d.optBoolean("prepay"));
+                            break;
+                        }
+                        case "start": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            org.json.JSONObject r = IlifeApi.start(args.optString("did"), token);
+                            int code = r.optInt("code", -999);
+                            if (code != 0) issue = IlifeApi.describe(code, r.optString("msg"));
+                            break;
+                        }
+                        case "end": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            org.json.JSONObject r = IlifeApi.end(args.optString("did"), token);
+                            int code = r.optInt("code", -999);
+                            if (code != 0) issue = IlifeApi.describe(code, r.optString("msg"));
+                            break;
+                        }
+                        case "scoreBalance": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            JSONObject r = IlifeApi.scoreBalance(token);
+                            int code = r.optInt("code", -999);
+                            if (code != 0) { issue = IlifeApi.describe(code, r.optString("msg")); break; }
+                            JSONObject contents = r.optJSONObject("data");
+                            JSONObject account = contents == null ? null : contents.optJSONObject("accScoreRsp");
+                            int score = account == null ? -1 : account.optInt("score", -1);
+                            if (score < 0) { issue = "暂时无法读取积分余额"; break; }
+                            data.put("score", score);
+                            break;
+                        }
+                        case "openUrl": {
+                            String url = args.optString("url", "");
+                            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                                issue = "链接无效";
+                                break;
+                            }
+                            final String target = url;
+                            runOnUiThread(() -> {
+                                try {
+                                    Intent view = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(target));
+                                    view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    startActivity(view);
+                                } catch (Exception error) {
+                                    android.widget.Toast.makeText(MainActivity.this, "没有可打开的浏览器",
+                                            android.widget.Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                            break;
+                        }
+                        case "points": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            try {
+                                String action = args.optString("action", "load");
+                                if ("signin".equals(action)) {
+                                    data = signInPoints(token, args);
+                                } else if ("run".equals(action)) {
+                                    data = runPoints(token);
+                                } else if ("status".equals(action)) {
+                                    data = pointsStatus();
+                                } else {
+                                    data = loadPoints(token);
+                                }
+                            } catch (PointsError error) {
+                                issue = error.getMessage();
+                            }
+                            break;
+                        }
+                        case "device": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            org.json.JSONObject home = IlifeApi.deviceHome(args.optString("did"), token);
+                            int homeCode = home.optInt("code", -999);
+                            if (homeCode != 0) { issue = IlifeApi.describe(homeCode, home.optString("msg")); break; }
+                            org.json.JSONObject hd = home.optJSONObject("data");
+                            org.json.JSONObject dev = hd == null ? null : hd.optJSONObject("device");
+                            org.json.JSONObject wallet = hd == null ? null : hd.optJSONObject("wallet");
+                            if (dev != null) {
+                                data.put("name", dev.optString("name"));
+                                org.json.JSONObject bm = dev.optJSONObject("bm");
+                                data.put("unit", bm == null ? "" : bm.optString("unit"));
+                                org.json.JSONObject addr = dev.optJSONObject("addr");
+                                if (addr != null) {
+                                    String where = addr.optString("city") + addr.optString("dist");
+                                    String detail = addr.optString("detail");
+                                    data.put("address", where + " " + detail);
+                                }
+                                org.json.JSONObject gene = dev.optJSONObject("gene");
+                                if (gene != null) data.put("status", gene.optInt("status", -1));
+                            }
+                            if (wallet != null) {
+                                data.put("cash", wallet.optDouble("olCash", 0))
+                                    .put("gift", wallet.optDouble("ofGift", 0));
+                            }
+                            break;
+                        }
+                        case "billDetail": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            org.json.JSONObject full = IlifeApi.billFull(args.optString("id"), token);
+                            int fullCode = full.optInt("code", -999);
+                            if (fullCode != 0) { issue = IlifeApi.describe(fullCode, full.optString("msg")); break; }
+                            org.json.JSONObject fd = full.optJSONObject("data");
+                            org.json.JSONObject bill = fd == null ? null : fd.optJSONObject("bill");
+                            if (bill == null) { issue = "账单明细为空"; break; }
+                            data.put("id", bill.optString("id"))
+                                .put("payment", bill.optDouble("payment", 0))
+                                .put("discount", bill.optDouble("discount", 0))
+                                .put("msg", bill.optString("msg"))
+                                .put("oid", bill.optString("oid"))
+                                .put("ctime", bill.optLong("ctime", 0));
+                            org.json.JSONObject bdev = bill.optJSONObject("dev");
+                            if (bdev != null) {
+                                data.put("deviceName", bdev.optString("name"));
+                                org.json.JSONObject bbm = bdev.optJSONObject("bm");
+                                data.put("deviceModel", bbm == null ? "" : bbm.optString("model"));
+                                data.put("deviceBrand", bbm == null ? "" : bbm.optString("brand"));
+                            }
+                            break;
+                        }
+                        case "todaySpend": {
+                            data.put("loggedIn", !token.isEmpty());
+                            if (token.isEmpty()) break;
+                            JSONObject reply = IlifeApi.todaySpend(token);
+                            int code = reply.optInt("code", -999);
+                            if (code == -21 || code == -99) data.put("loggedIn", false);
+                            if (code != 0) issue = IlifeApi.describe(code, reply.optString("msg"));
+                            else data.put("date", reply.getString("date")).put("cents", reply.getLong("cents"));
+                            break;
+                        }
+                        case "bills": {
+                            if (token.isEmpty()) { issue = "请先登录慧生活"; break; }
+                            org.json.JSONObject r = IlifeApi.bills(token);
+                            int code = r.optInt("code", -999);
+                            if (code != 0) { issue = IlifeApi.describe(code, r.optString("msg")); break; }
+                            org.json.JSONArray src = r.optJSONArray("data");
+                            org.json.JSONArray out = new org.json.JSONArray();
+                            for (int i = 0; src != null && i < src.length() && i < 3; i++) {
+                                org.json.JSONObject b = src.optJSONObject(i);
+                                if (b == null) continue;
+                                double payment = b.optDouble("payment");
+                                org.json.JSONArray promotions = new org.json.JSONArray();
+                                org.json.JSONArray entries = b.optJSONArray("promo");
+                                for (int j = 0; entries != null && j < entries.length(); j++) {
+                                    JSONObject promo = entries.optJSONObject(j);
+                                    double discount = promo == null ? Double.NaN : promo.optDouble("discount");
+                                    if (promo != null && promo.optInt("type") == 4 && Double.isFinite(discount) && discount >= 0) {
+                                        promotions.put(discount);
+                                    }
+                                }
+                                out.put(new org.json.JSONObject()
+                                    .put("msg", b.optString("msg", b.optString("message")))
+                                    .put("did", b.optString("did", b.optString("deviceId")))
+                                    .put("payment", Double.isFinite(payment) && payment >= 0 ? payment : JSONObject.NULL)
+                                    .put("scoreDiscount", promotions)
+                                    .put("time", b.optLong("ctime")));
+                            }
+                            data.put("bills", out);
+                            break;
+                        }
+                        default:
+                            issue = "未知操作";
+                    }
+                } catch (Exception error) {
+                    issue = "网络异常，请稍后重试";
+                }
+                final String reply = data.toString();
+                final String problem = issue == null ? "" : issue;
+                runOnUiThread(() -> {
+                    if (screen == null || isDestroyed() || isFinishing()) return;
+                    screen.evaluateJavascript("window.ilifeResult?.(" + org.json.JSONObject.quote(id) + ","
+                            + reply + "," + org.json.JSONObject.quote(problem) + ")", null);
+                });
+            }).start();
+        }
+
         @JavascriptInterface public void verifyLibraryLogin() {
             runOnUiThread(() -> {
                 if (isDestroyed() || isFinishing() || screen == null
@@ -310,6 +1042,21 @@ public class MainActivity extends Activity {
             if (params != null && params.length() > 8192) return;
             LibraryApi api = library;
             if (api != null) api.call(id, op, params);
+        }
+
+        @JavascriptInterface public void copyLibraryCallNumber(String callNumber) {
+            if (callNumber == null || callNumber.trim().isEmpty() || callNumber.length() > 256) return;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || screen == null
+                        || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
+                ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                if (clipboard == null) return;
+                clipboard.setPrimaryClip(ClipData.newPlainText("索书号", callNumber));
+                if (android.os.Build.VERSION.SDK_INT < 33) {
+                    android.widget.Toast.makeText(MainActivity.this, "已复制索书号",
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
+            });
         }
 
         @JavascriptInterface public void logout(String scope) {
@@ -341,6 +1088,515 @@ public class MainActivity extends Activity {
                 else AccountSync.clearSchoolSession(complete);
             });
         }
+
+        // ---- 慧生活积分 ----
+
+        private String todayKey() {
+            return new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                    .format(new java.util.Date());
+        }
+
+        private boolean isDayLocked() {
+            return todayKey().equals(getSharedPreferences("ilife", MODE_PRIVATE)
+                    .getString("pointsFullDay", ""));
+        }
+
+        private long millisUntilTomorrow() {
+            java.util.Calendar next = java.util.Calendar.getInstance();
+            next.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            next.set(java.util.Calendar.HOUR_OF_DAY, 0);
+            next.set(java.util.Calendar.MINUTE, 0);
+            next.set(java.util.Calendar.SECOND, 0);
+            next.set(java.util.Calendar.MILLISECOND, 0);
+            return Math.max(0L, next.getTimeInMillis() - System.currentTimeMillis());
+        }
+
+        private org.json.JSONObject pointsStatus() throws Exception {
+            boolean locked = isDayLocked();
+            long wait;
+            if (locked) {
+                wait = millisUntilTomorrow();
+            } else {
+                long last = getSharedPreferences("ilife", MODE_PRIVATE).getLong("pointsAt", 0);
+                wait = Math.max(0L, 10 * 60 * 1000L - (System.currentTimeMillis() - last));
+            }
+            return new org.json.JSONObject().put("dayLocked", locked).put("wait", wait);
+        }
+
+        private org.json.JSONObject loadPoints(String token) throws Exception {
+            org.json.JSONObject mission = IlifeApi.missions(token);
+            if (mission.optInt("code", -999) != 0)
+                throw new PointsError(IlifeApi.describe(mission.optInt("code", -999), mission.optString("msg")));
+            org.json.JSONObject md = mission.optJSONObject("data");
+            org.json.JSONObject missionScore = md == null ? null : md.optJSONObject("accScoreRsp");
+
+            org.json.JSONObject acc = null;
+            try {
+                org.json.JSONObject response = IlifeApi.accScore(token);
+                if (response.optInt("code", -999) == 0) acc = response.optJSONObject("data");
+            } catch (Exception ignored) { }
+            org.json.JSONObject limitsData = acc != null ? acc : missionScore;
+            org.json.JSONObject dailyData = limitsData;
+            if (dailyData != null && dailyData.optJSONObject("daily") == null && missionScore != null) {
+                dailyData = missionScore;
+            }
+
+            int weekday = weekdayMon1();
+            int mask = weekMask(dailyData);
+            boolean signed = (mask & (1 << (weekday - 1))) != 0;
+            long ltime = dailyLong(dailyData, "ltime");
+            if (ltime > 0 && sameLocalDay(ltime, System.currentTimeMillis())) signed = true;
+
+            org.json.JSONArray tasks = new org.json.JSONArray();
+            org.json.JSONObject counts = new org.json.JSONObject();
+            org.json.JSONArray missions = md == null ? null : md.optJSONArray("missions");
+            for (int i = 0; missions != null && i < missions.length(); i++) {
+                org.json.JSONObject m = missions.optJSONObject(i);
+                if (m == null) continue;
+                String name = m.optString("name", "任务");
+                String refId = m.optString("refId", "");
+                int score = m.optInt("score", 0);
+                int limit = m.optInt("limit", 0);
+                if (refId.isEmpty() || score <= 0 || score > 100 || limit <= 0) continue;
+                if (!m.optString("url", "").isEmpty()) continue;
+                if (name.contains("权益") || name.contains("借贷") || name.contains("贷款")) continue;
+                int done = Math.min(limit, doneCount(limitsData, refId));
+                tasks.put(new org.json.JSONObject().put("name", name).put("refId", refId)
+                        .put("score", score).put("limit", limit).put("done", done)
+                        .put("url", m.optString("url", "")));
+                counts.put(refId, done);
+            }
+
+            long last = getSharedPreferences("ilife", MODE_PRIVATE).getLong("pointsAt", 0);
+            boolean dayLocked = isDayLocked();
+            long wait = dayLocked ? millisUntilTomorrow()
+                    : Math.max(0L, 10 * 60 * 1000L - (System.currentTimeMillis() - last));
+            org.json.JSONObject daily = md == null ? null : md.optJSONObject("dailyRSP");
+            int total = totalValue(missionScore);
+            if (acc != null && acc.has("totalScore")) total = totalValue(acc);
+            return new org.json.JSONObject()
+                    .put("score", scoreValue(missionScore != null ? missionScore : limitsData))
+                    .put("total", total)
+                    .put("signed", signed)
+                    .put("signAdId", daily == null ? "DAILY_CHECK_IN" : daily.optString("adId", "DAILY_CHECK_IN"))
+                    .put("signScore", daily == null ? 5 : daily.optInt("score", 5))
+                    .put("weekday", weekday)
+                    .put("wait", wait)
+                    .put("dayLocked", dayLocked)
+                    .put("tasks", tasks)
+                    .put("counts", counts);
+        }
+
+        private org.json.JSONObject signInPoints(String token, org.json.JSONObject args) throws Exception {
+            if (isDayLocked()) throw new PointsError("今天已经跑满，明天再来");
+            if (pointsRunning) throw new PointsError("上一轮还在跑，请稍候");
+            pointsRunning = true;
+            try {
+                String uid = IlifeApi.uidOf(token);
+                if (uid.isEmpty()) uid = getSharedPreferences("ilife", MODE_PRIVATE).getString("uid", "");
+                if (uid.isEmpty()) throw new PointsError("取不到账号标识，请重新登录");
+                getSharedPreferences("ilife", MODE_PRIVATE).edit().putString("uid", uid).apply();
+
+                int weekday = args.optInt("weekday", weekdayMon1());
+                String adId = args.optString("adId", "DAILY_CHECK_IN");
+                int score = args.optInt("score", 5);
+                int winner = getSharedPreferences("ilife", MODE_PRIVATE).getInt("pointsProtocol", 0);
+                org.json.JSONObject last = null;
+                int code = -999;
+                boolean signatureBlocked = true;
+                for (int candidate : candidateOrder(winner)) {
+                    last = IlifeApi.scoreSend(token, uid, adId, true, weekday, score, candidate);
+                    code = last.optInt("code", -999);
+                    if (code == 0 || code == 200) {
+                        if (candidate != winner) {
+                            getSharedPreferences("ilife", MODE_PRIVATE).edit()
+                                    .putInt("pointsProtocol", candidate).apply();
+                        }
+                        return new org.json.JSONObject().put("signed", true);
+                    }
+                    if (!IlifeApi.isSignatureFailure(last)) { signatureBlocked = false; break; }
+                }
+                if (signatureBlocked) throw new PointsError("签名校验未通过，接口可能已改版");
+                throw new PointsError(IlifeApi.describe(code, last == null ? "" : last.optString("msg")));
+            } finally {
+                pointsRunning = false;
+            }
+        }
+
+        private org.json.JSONObject runPoints(String token) throws Exception {
+            if (isDayLocked()) throw new PointsError("今天已经跑满，明天再来");
+            long last = getSharedPreferences("ilife", MODE_PRIVATE).getLong("pointsAt", 0);
+            long wait = 10 * 60 * 1000L - (System.currentTimeMillis() - last);
+            if (wait > 0) throw new PointsError("刚领过，还要等 " + ((wait + 59999) / 60000) + " 分钟");
+            if (pointsRunning) throw new PointsError("上一轮还在跑，请稍候");
+            pointsRunning = true;
+            try {
+                return runPointsLocked(token);
+            } finally {
+                pointsRunning = false;
+            }
+        }
+
+        private org.json.JSONObject runPointsLocked(String token) throws Exception {
+            // uid 以 /acc/view-info 的 id 为准；登录响应里的 uid 只作为兜底。
+            String uid = IlifeApi.uidOf(token);
+            if (uid.isEmpty()) uid = getSharedPreferences("ilife", MODE_PRIVATE).getString("uid", "");
+            if (uid.isEmpty()) throw new PointsError("登录信息不完整，请重新登录");
+            getSharedPreferences("ilife", MODE_PRIVATE).edit().putString("uid", uid).apply();
+
+            org.json.JSONObject mission = IlifeApi.missions(token);
+            if (mission.optInt("code", -999) != 0)
+                throw new PointsError(IlifeApi.describe(mission.optInt("code", -999), mission.optString("msg")));
+            org.json.JSONObject md = mission.optJSONObject("data");
+            org.json.JSONObject missionScore = md == null ? null : md.optJSONObject("accScoreRsp");
+
+            org.json.JSONObject acc = null;
+            try {
+                org.json.JSONObject response = IlifeApi.accScore(token);
+                if (response.optInt("code", -999) == 0) acc = response.optJSONObject("data");
+            } catch (Exception ignored) { }
+            org.json.JSONObject limitsData = acc != null ? acc : missionScore;
+            org.json.JSONObject dailyData = limitsData;
+            if (dailyData != null && dailyData.optJSONObject("daily") == null && missionScore != null) {
+                dailyData = missionScore;
+            }
+
+            int startScore = scoreValue(missionScore != null ? missionScore : limitsData);
+            int startTotal = totalValue(missionScore);
+            if (acc != null && acc.has("totalScore")) startTotal = totalValue(acc);
+            int weekday = weekdayMon1();
+            int mask = weekMask(dailyData);
+            boolean signed = (mask & (1 << (weekday - 1))) != 0;
+            long ltime = dailyLong(dailyData, "ltime");
+            if (ltime > 0 && sameLocalDay(ltime, System.currentTimeMillis())) signed = true;
+
+            java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+            readLimits(limitsData, counts);
+            java.util.Map<String, Integer> ledger = readLedgerCounts(token);
+            for (java.util.Map.Entry<String, Integer> entry : ledger.entrySet()) {
+                if (!counts.containsKey(entry.getKey())) counts.put(entry.getKey(), entry.getValue());
+            }
+
+            org.json.JSONObject daily = md == null ? null : md.optJSONObject("dailyRSP");
+            String signAd = daily == null ? "" : daily.optString("adId", "");
+            int signScore = daily == null ? 0 : daily.optInt("score", 0);
+            if (!signAd.isEmpty()) {
+                Integer signDone = counts.get(signAd);
+                if (signDone != null && signDone > 0) signed = true;
+            }
+
+            org.json.JSONArray items = new org.json.JSONArray();
+            java.util.List<org.json.JSONObject> attempts = new java.util.ArrayList<>();
+            if (signed) {
+                emit(items, pointsItem("每日签到", 0, "skipped", "今日已签到"));
+            } else if (!signAd.isEmpty() && signScore > 0) {
+                attempts.add(new org.json.JSONObject().put("name", "每日签到").put("adId", signAd)
+                        .put("score", signScore).put("signIn", true).put("weekday", weekday));
+            }
+
+            org.json.JSONArray missions = md == null ? null : md.optJSONArray("missions");
+            boolean truncated = false;
+            for (int i = 0; missions != null && i < missions.length(); i++) {
+                if (attempts.size() >= 30) { truncated = true; break; }
+                org.json.JSONObject m = missions.optJSONObject(i);
+                if (m == null) continue;
+                String name = m.optString("name", "任务");
+                String refId = m.optString("refId", "");
+                int score = m.optInt("score", 0);
+                int limit = m.optInt("limit", 0);
+                if (refId.isEmpty() || score <= 0 || score > 100 || limit <= 0) continue;
+                if (!m.optString("url", "").isEmpty()) continue;
+                if (name.contains("权益") || name.contains("借贷") || name.contains("贷款")) continue;
+                int done = counts.containsKey(refId) ? counts.get(refId) : 0;
+                int runs = done == Integer.MAX_VALUE ? 0 : Math.max(0, limit - done);
+                if (runs == 0) {
+                    emit(items, pointsItem(name, 0, "skipped", "今日已达上限"));
+                    continue;
+                }
+                int allowed = Math.min(runs, 30 - attempts.size());
+                if (allowed < runs) truncated = true;
+                for (int r = 0; r < allowed; r++) {
+                    attempts.add(new org.json.JSONObject().put("name", name).put("adId", refId)
+                            .put("score", score).put("signIn", false).put("weekday", weekday));
+                }
+            }
+
+            int winner = getSharedPreferences("ilife", MODE_PRIVATE).getInt("pointsProtocol", 0);
+            int gainedSum = 0;
+            boolean anyFailure = false;
+            String stopped = "";
+            String message = "";
+            for (int i = 0; i < attempts.size() && stopped.isEmpty(); i++) {
+                org.json.JSONObject task = attempts.get(i);
+                String adId = task.optString("adId");
+                String name = task.optString("name");
+                int score = task.optInt("score", 0);
+                boolean signIn = task.optBoolean("signIn");
+                int taskWeekday = task.optInt("weekday", weekday);
+                int used = winner;
+                int code = -999;
+                org.json.JSONObject response = null;
+                boolean signatureBlocked = true;
+                try {
+                    for (int candidate : candidateOrder(winner)) {
+                        response = IlifeApi.scoreSend(token, uid, adId, signIn, taskWeekday, score, candidate);
+                        code = response.optInt("code", -999);
+                        if (code == 0 || code == 200) { used = candidate; signatureBlocked = false; break; }
+                        if (!IlifeApi.isSignatureFailure(response)) { signatureBlocked = false; break; }
+                    }
+                } catch (Exception error) {
+                    emit(items, pointsItem(name, 0, "failed", "网络异常"));
+                    stopped = "network";
+                    message = "网络异常，已停止";
+                    break;
+                }
+
+                if (code == 0 || code == 200) {
+                    if (used != winner) {
+                        winner = used;
+                        getSharedPreferences("ilife", MODE_PRIVATE).edit()
+                                .putInt("pointsProtocol", winner).apply();
+                    }
+                    gainedSum += score;
+                    if (signIn) signed = true;
+                    emit(items, pointsItem(name, score, "ok", null));
+                } else if (signatureBlocked) {
+                    emit(items, pointsItem(name, 0, "failed", "签名校验未通过"));
+                    stopped = "signature";
+                    message = "签名校验未通过，接口可能已改版";
+                    break;
+                } else if (code == -98) {
+                    emit(items, pointsItem(name, 0, "failed", "操作太频繁"));
+                    stopped = "-98";
+                    message = "操作太频繁，今天先到这";
+                    break;
+                } else if (code == -99) {
+                    emit(items, pointsItem(name, 0, "failed", "登录已过期"));
+                    stopped = "-99";
+                    message = "登录已过期，请重新登录";
+                    break;
+                } else {
+                    anyFailure = true;
+                    emit(items, pointsItem(name, 0, "failed",
+                            IlifeApi.describe(code, response == null ? "" : response.optString("msg"))));
+                    // 同一任务的剩余次数不再尝试，继续下一个任务。
+                    int next = i + 1;
+                    while (next < attempts.size() && adId.equals(attempts.get(next).optString("adId"))) next++;
+                    i = next - 1;
+                }
+
+                if (i + 1 < attempts.size() && !sleepPoints(30000L)) {
+                    stopped = "interrupted";
+                    message = "已停止";
+                }
+            }
+
+            // 到账核验：acc-score 读累计分，mission-lst 读可用分，两个来源合并。
+            int endScore = startScore;
+            int endTotal = startTotal;
+            boolean verified = false;
+            try {
+                org.json.JSONObject after = IlifeApi.accScore(token);
+                org.json.JSONObject afterData = after.optInt("code", -999) == 0
+                        ? after.optJSONObject("data") : null;
+                if (afterData != null) {
+                    if (afterData.has("totalScore")) {
+                        endTotal = totalValue(afterData);
+                        verified = true;
+                    }
+                    if (afterData.has("validScore")) endScore = scoreValue(afterData);
+                }
+            } catch (Exception ignored) { }
+            try {
+                org.json.JSONObject after = IlifeApi.missions(token);
+                org.json.JSONObject afterData = after.optInt("code", -999) == 0
+                        ? after.optJSONObject("data") : null;
+                org.json.JSONObject afterScore = afterData == null ? null : afterData.optJSONObject("accScoreRsp");
+                if (afterScore != null) {
+                    endScore = scoreValue(afterScore);
+                    if (afterScore.has("totalScore")) {
+                        endTotal = totalValue(afterScore);
+                        verified = true;
+                    }
+                }
+            } catch (Exception ignored) { }
+            int gained = verified ? Math.max(0, endTotal - startTotal) : gainedSum;
+
+            boolean signRequired = !signAd.isEmpty() && signScore > 0;
+            boolean full = !anyFailure && stopped.isEmpty() && !truncated
+                    && (!signRequired || signed);
+            if (full) {
+                getSharedPreferences("ilife", MODE_PRIVATE).edit()
+                        .putString("pointsFullDay", todayKey()).apply();
+            }
+
+            if (!attempts.isEmpty() && stopped.isEmpty()) {
+                getSharedPreferences("ilife", MODE_PRIVATE).edit()
+                        .putLong("pointsAt", System.currentTimeMillis()).apply();
+            }
+            long waitAfter;
+            if (full) waitAfter = millisUntilTomorrow();
+            else if (!attempts.isEmpty() && stopped.isEmpty()) waitAfter = 10 * 60 * 1000L;
+            else if ("-98".equals(stopped)) waitAfter = 10 * 60 * 1000L;
+            else waitAfter = 0;
+            if (message.isEmpty()) {
+                if (full) message = "今天已经跑满，明天再来";
+                else if (attempts.isEmpty()) message = "今天能领的都领过了";
+                else if (gained == 0 && verified) message = "请求已发送，但未核验到积分增加";
+            }
+
+            org.json.JSONObject result = new org.json.JSONObject()
+                    .put("score", endScore).put("total", endTotal)
+                    .put("gained", gained).put("items", items).put("verified", verified)
+                    .put("wait", waitAfter).put("dayLocked", full);
+            if (!stopped.isEmpty()) result.put("stopped", stopped);
+            if (!message.isEmpty()) result.put("message", message);
+            return result;
+        }
+
+        private int scoreValue(org.json.JSONObject data) {
+            if (data == null) return 0;
+            int value = data.optInt("validScore", Integer.MIN_VALUE);
+            if (value != Integer.MIN_VALUE) return Math.max(0, value);
+            return Math.max(0, data.optInt("score", 0));
+        }
+
+        private int totalValue(org.json.JSONObject data) {
+            if (data == null) return 0;
+            return Math.max(0, data.optInt("totalScore", scoreValue(data)));
+        }
+
+        private int weekMask(org.json.JSONObject data) {
+            org.json.JSONObject daily = data == null ? null : data.optJSONObject("daily");
+            return daily == null ? 0 : daily.optInt("week", 0);
+        }
+
+        private long dailyLong(org.json.JSONObject data, String key) {
+            org.json.JSONObject daily = data == null ? null : data.optJSONObject("daily");
+            return daily == null ? 0 : daily.optLong(key, 0);
+        }
+
+        private int weekdayMon1() {
+            int day = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK);
+            return day == java.util.Calendar.SUNDAY ? 7 : day - 1;
+        }
+
+        private boolean sameLocalDay(long a, long b) {
+            java.util.Calendar first = java.util.Calendar.getInstance();
+            java.util.Calendar second = java.util.Calendar.getInstance();
+            first.setTimeInMillis(a);
+            second.setTimeInMillis(b);
+            return first.get(java.util.Calendar.YEAR) == second.get(java.util.Calendar.YEAR)
+                    && first.get(java.util.Calendar.DAY_OF_YEAR) == second.get(java.util.Calendar.DAY_OF_YEAR);
+        }
+
+        private long todayZeroMillis() {
+            java.util.Calendar zero = java.util.Calendar.getInstance();
+            zero.set(java.util.Calendar.HOUR_OF_DAY, 0);
+            zero.set(java.util.Calendar.MINUTE, 0);
+            zero.set(java.util.Calendar.SECOND, 0);
+            zero.set(java.util.Calendar.MILLISECOND, 0);
+            return zero.getTimeInMillis();
+        }
+
+        private void readLimits(org.json.JSONObject data, java.util.Map<String, Integer> out) {
+            org.json.JSONArray limits = data == null ? null : data.optJSONArray("limits");
+            for (int i = 0; limits != null && i < limits.length(); i++) {
+                org.json.JSONObject row = limits.optJSONObject(i);
+                if (row == null) continue;
+                String refId = row.optString("refId", "");
+                if (refId.isEmpty()) continue;
+                int value = row.optInt("limit", 0);
+                out.put(refId, value < 0 ? Integer.MAX_VALUE : value);
+            }
+        }
+
+        private int doneCount(org.json.JSONObject data, String refId) {
+            org.json.JSONArray limits = data == null ? null : data.optJSONArray("limits");
+            for (int i = 0; limits != null && i < limits.length(); i++) {
+                org.json.JSONObject row = limits.optJSONObject(i);
+                if (row == null || !refId.equals(row.optString("refId", ""))) continue;
+                int value = row.optInt("limit", 0);
+                return value < 0 ? Integer.MAX_VALUE : value;
+            }
+            return 0;
+        }
+
+        private java.util.Map<String, Integer> readLedgerCounts(String token) {
+            java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+            try {
+                org.json.JSONObject ledger = IlifeApi.scoreLedger(token);
+                if (ledger.optInt("code", -999) != 0) return counts;
+                Object raw = ledger.opt("data");
+                org.json.JSONArray rows = null;
+                if (raw instanceof org.json.JSONArray) {
+                    rows = (org.json.JSONArray) raw;
+                } else if (raw instanceof org.json.JSONObject) {
+                    org.json.JSONObject data = (org.json.JSONObject) raw;
+                    rows = data.optJSONArray("list");
+                    if (rows == null) rows = data.optJSONArray("records");
+                    if (rows == null) rows = data.optJSONArray("searchResult");
+                }
+                long zero = todayZeroMillis();
+                for (int i = 0; rows != null && i < rows.length(); i++) {
+                    org.json.JSONObject row = rows.optJSONObject(i);
+                    if (row == null || row.optLong("ctime", 0) < zero) continue;
+                    org.json.JSONObject data = row.optJSONObject("data");
+                    String ad = data == null ? "" : data.optString("adId", "");
+                    if (ad.isEmpty()) ad = row.optString("adId", "");
+                    if (ad.isEmpty()) ad = row.optString("refId", "");
+                    if (ad.isEmpty()) continue;
+                    Integer old = counts.get(ad);
+                    counts.put(ad, old == null ? 1 : old + 1);
+                }
+            } catch (Exception ignored) { }
+            return counts;
+        }
+
+        private org.json.JSONObject pointsItem(String name, int score, String status, String reason)
+                throws org.json.JSONException {
+            org.json.JSONObject item = new org.json.JSONObject()
+                    .put("name", name).put("score", score).put("status", status);
+            if (reason != null && !reason.isEmpty()) item.put("reason", reason);
+            return item;
+        }
+
+        private void emit(org.json.JSONArray items, org.json.JSONObject item) {
+            try { items.put(item); } catch (Exception ignored) { }
+            pushPoints(item);
+        }
+
+        private void pushPoints(final org.json.JSONObject item) {
+            try {
+                final String json = item.toString();
+                final String js = "(function(i){window.waterPointsProgress&&window.waterPointsProgress(i);"
+                        + "window.pointsProgress&&window.pointsProgress(i)})(JSON.parse("
+                        + org.json.JSONObject.quote(json) + "))";
+                runOnUiThread(() -> {
+                    if (screen == null || isDestroyed() || isFinishing()) return;
+                    screen.evaluateJavascript(js, null);
+                });
+            } catch (Exception ignored) { }
+        }
+
+        private int[] candidateOrder(int start) {
+            int first = start >= 0 && start < IlifeApi.SCORE_CANDIDATES ? start : 0;
+            int[] order = new int[IlifeApi.SCORE_CANDIDATES];
+            for (int i = 0; i < order.length; i++) {
+                order[i] = (first + i) % IlifeApi.SCORE_CANDIDATES;
+            }
+            return order;
+        }
+
+        private boolean sleepPoints(long millis) {
+            try {
+                Thread.sleep(millis);
+                return true;
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
     void networkResult(String id, JSONObject data, String error) {
         runOnUiThread(() -> {
@@ -363,9 +1619,11 @@ public class MainActivity extends Activity {
             String message = "";
             if (data == null) {
                 String code = issue == null ? "" : issue;
-                if ("login".equals(code)) message = "图书馆登录已过期，请点「登录图书馆」重新登录";
+                if ("login".equals(code)) message = "图书馆自动登录失败，请确认「我的」里保存的校园账号密码";
+                else if ("captcha".equals(code)) message = "学校登录需要验证码，请手动完成一次";
                 else if ("timeout".equals(code)) message = "图书馆响应超时，请稍后重试";
                 else if ("network".equals(code)) message = "无法连接图书馆，请检查网络";
+                else if ("blocked".equals(code)) message = "登录跳转被安全策略拦下，请稍后重试";
                 else message = "未能读取馆藏数据，请稍后重试";
             }
             // 成功时第三个参数必须是 null：前端用 typeof error === "string" 判断失败，
@@ -478,6 +1736,8 @@ public class MainActivity extends Activity {
         library = new LibraryApi(this);
         learningVault = new LearningVault(this);
         schoolVault = new LearningVault(this, "school");
+        ilifeVault = new LearningVault(this, "ilife");
+        ujingVault = new LearningVault(this, "ujing");
         root = new FrameLayout(this);
         setContentView(root);
         openMainPage();
@@ -538,6 +1798,33 @@ public class MainActivity extends Activity {
         screen.getSettings().setJavaScriptEnabled(true);
         screen.getSettings().setDomStorageEnabled(true);
         screen.getSettings().setAllowContentAccess(false);
+        screen.setWebChromeClient(new android.webkit.WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view,
+                    android.webkit.ValueCallback<android.net.Uri[]> callback,
+                    android.webkit.WebChromeClient.FileChooserParams params) {
+                if (filePicker != null) { filePicker.onReceiveValue(null); filePicker = null; }
+                filePicker = callback;
+                try {
+                    Intent pick = params.createIntent();
+                    pick.addCategory(Intent.CATEGORY_OPENABLE);
+                    if (params.isCaptureEnabled()) {
+                        android.net.Uri target = android.net.Uri.parse("content://" + getPackageName() + ".updates/shot.jpg");
+                        Intent shot = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                        shot.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, target);
+                        shot.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                        Intent chooser = Intent.createChooser(pick, "扫一扫");
+                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{ shot });
+                        startActivityForResult(chooser, FILE_PICKER);
+                    } else {
+                        startActivityForResult(pick, FILE_PICKER);
+                    }
+                    return true;
+                } catch (Exception error) {
+                    filePicker = null;
+                    return false;
+                }
+            }
+        });
         screen.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView view, String url) {
                 if (view != screen || !"file:///android_asset/index.html".equals(url)) return;
@@ -586,6 +1873,7 @@ public class MainActivity extends Activity {
         mainBridge = null;
         if (sync != null) sync.close();
         if (librarySync != null) librarySync.close();
+        if (ujingBle != null) { ujingBle.cancel(); ujingBle = null; }
         network.close();
         if (library != null) library.close();
         if (screen != null) {
