@@ -29,29 +29,11 @@ public class MainActivity extends Activity {
     private LibrarySync librarySync;
     private static final int LIBRARY_SYNC = 141;
     private static final int LIBRARY_RENEW = 142;
-    private static final int UJING_BLE_REQUEST = 143;
     private TrajectorySync trajectorySync;
     private String trajectoryRequest = "";
     private String libraryRequest = "";
     private String libraryRenewRequest = "";
     private WebView libraryScreen;
-    private UjingBle ujingBle;
-    private String ujingBleId;
-    private JSONObject ujingBleArgs;
-
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != UJING_BLE_REQUEST) return;
-        String id = ujingBleId;
-        JSONObject args = ujingBleArgs;
-        ujingBleId = null;
-        ujingBleArgs = null;
-        if (id == null || args == null) return;
-        boolean granted = grantResults != null && grantResults.length > 0;
-        if (granted) for (int result : grantResults) if (result != android.content.pm.PackageManager.PERMISSION_GRANTED) granted = false;
-        if (granted) { if (mainBridge != null) mainBridge.startUjingBle(id, args); }
-        else if (mainBridge != null) mainBridge.ujingBleResult(id, null, "需要蓝牙权限才能启动洗衣机");
-    }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {        super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == FILE_PICKER) {
@@ -442,7 +424,6 @@ public class MainActivity extends Activity {
                                     .put("deviceId", token.isEmpty() ? "" : prefs.getString("orderDeviceId", ""))
                                     .put("storeId", token.isEmpty() ? "" : prefs.getString("orderStoreId", ""))
                                     .put("deviceTypeId", token.isEmpty() ? 0 : prefs.getInt("orderDeviceTypeId", 0))
-                                    .put("macAddress", token.isEmpty() ? "" : prefs.getString("orderMacAddress", ""))
                                     .put("moduleType", token.isEmpty() ? -1 : prefs.getInt("orderModuleType", -1))
                                     .put("orderPending", !token.isEmpty() && prefs.getBoolean("orderPending", false));
                             break;
@@ -546,7 +527,6 @@ public class MainActivity extends Activity {
                                         prefs.edit().putString("orderId", found).putString("orderDeviceId", deviceId)
                                                 .putString("orderStoreId", payload.optString("storeId", prefs.getString("orderStoreId", "")))
                                                 .putInt("orderDeviceTypeId", payload.optInt("deviceTypeId", prefs.getInt("orderDeviceTypeId", 0)))
-                                                .putString("orderMacAddress", payload.optString("macAddress", prefs.getString("orderMacAddress", "")))
                                                 .putInt("orderModuleType", payload.optInt("moduleType", prefs.getInt("orderModuleType", -1)))
                                                 .remove("orderPending").apply();
                                     } else if (prefs.getBoolean("orderPending", false)
@@ -601,7 +581,6 @@ public class MainActivity extends Activity {
                                 long modelId = args.optLong("washModelId", 0);
                                 int temperature = args.optInt("washTemperatureId", 0);
                                 String subjectId = args.optString("serviceSubjectId", prefs.getString("serviceSubjectId", ""));
-                                String macAddress = args.optString("macAddress", "");
                                 int moduleType = args.optInt("moduleType", -1);
                                 if (!deviceId.matches("[A-Za-z0-9_-]{1,128}") || !storeId.matches("[A-Za-z0-9_-]{1,128}")
                                         || deviceType <= 0 || modelId <= 0 || temperature < 0 || temperature > 4) {
@@ -616,7 +595,7 @@ public class MainActivity extends Activity {
                                     }
                                     if (!prefs.edit().putBoolean("orderPending", true).putString("orderDeviceId", deviceId)
                                             .putString("orderStoreId", storeId).putInt("orderDeviceTypeId", deviceType)
-                                            .putString("orderMacAddress", macAddress).putInt("orderModuleType", moduleType)
+                                            .putInt("orderModuleType", moduleType)
                                             .putString("orderServiceSubjectId", subjectId).commit()) {
                                         issue = "无法记录下单状态，请稍后重试"; break;
                                     }
@@ -627,7 +606,7 @@ public class MainActivity extends Activity {
                                 if (UjingApi.succeeded(result) && validUjingOrder(created)) {
                                     prefs.edit().putString("orderId", created).putString("orderDeviceId", deviceId)
                                             .putString("orderStoreId", storeId).putInt("orderDeviceTypeId", deviceType)
-                                            .putString("orderMacAddress", macAddress).putInt("orderModuleType", moduleType)
+                                            .putInt("orderModuleType", moduleType)
                                             .putString("orderServiceSubjectId", subjectId).remove("orderPending").apply();
                                 } else {
                                     String reason = UjingApi.succeeded(result) ? "" : UjingApi.describe(
@@ -754,69 +733,6 @@ public class MainActivity extends Activity {
                             + data + "," + org.json.JSONObject.quote(finalProblem) + ")", null);
                 });
             }).start();
-        }
-
-        @JavascriptInterface public void ujingBleStart(String id, String params) {
-            if (!ujingCheckoutEnabled() || id == null || !id.matches("[A-Za-z0-9_-]{1,64}")
-                    || params == null || params.length() > 4096) return;
-            final JSONObject args;
-            try { args = new JSONObject(params); } catch (org.json.JSONException error) { return; }
-            runOnUiThread(() -> {
-                if (ujingBle != null) { ujingBleResult(id, null, "蓝牙正在启动，请稍候"); return; }
-                String[] missing = missingUjingBlePermissions();
-                if (missing.length > 0) {
-                    ujingBleId = id;
-                    ujingBleArgs = args;
-                    requestPermissions(missing, UJING_BLE_REQUEST);
-                    return;
-                }
-                startUjingBle(id, args);
-            });
-        }
-
-        private String[] missingUjingBlePermissions() {
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                java.util.ArrayList<String> missing = new java.util.ArrayList<>();
-                if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_SCAN) != android.content.pm.PackageManager.PERMISSION_GRANTED)
-                    missing.add(android.Manifest.permission.BLUETOOTH_SCAN);
-                if (checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED)
-                    missing.add(android.Manifest.permission.BLUETOOTH_CONNECT);
-                return missing.toArray(new String[0]);
-            }
-            return checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    == android.content.pm.PackageManager.PERMISSION_GRANTED
-                    ? new String[0] : new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION};
-        }
-
-        private void startUjingBle(String id, JSONObject args) {
-            String deviceId = args.optString("deviceId");
-            String mac = args.optString("macAddress");
-            String orderId = args.optString("orderId");
-            int moduleType = args.optInt("moduleType", -1);
-            if (!deviceId.matches("[A-Za-z0-9_-]{1,128}") || !mac.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")
-                    || !validUjingOrder(orderId)) {
-                ujingBleResult(id, null, "洗衣机或订单信息不完整，请重新扫码"); return;
-            }
-            String token = "";
-            String[] pair = ujingVault == null ? null : ujingVault.read();
-            if (pair != null) token = pair[1] == null ? "" : pair[1];
-            if (pair != null) java.util.Arrays.fill(pair, null);
-            if (token.isEmpty()) { ujingBleResult(id, null, "U净登录已过期，请重新登录"); return; }
-            final String accessToken = token;
-            ujingBle = new UjingBle(MainActivity.this, accessToken, deviceId, mac, moduleType, orderId, (data, error) -> {
-                ujingBle = null;
-                ujingBleResult(id, data, error);
-            });
-            ujingBle.start();
-        }
-
-        private void ujingBleResult(String id, JSONObject data, String error) {
-            runOnUiThread(() -> {
-                if (screen == null || isDestroyed() || isFinishing()) return;
-                screen.evaluateJavascript("window.ujingBleResult?.(" + JSONObject.quote(id) + ","
-                        + (data == null ? "null" : data.toString()) + ","
-                        + JSONObject.quote(error == null ? "" : error) + ")", null);
-            });
         }
 
         private android.content.SharedPreferences.Editor clearUjingOrder(android.content.SharedPreferences prefs) {
@@ -1930,7 +1846,6 @@ public class MainActivity extends Activity {
         if (sync != null) sync.close();
         if (librarySync != null) librarySync.close();
         clearTrajectorySync();
-        if (ujingBle != null) { ujingBle.cancel(); ujingBle = null; }
         network.close();
         if (library != null) library.close();
         if (screen != null) {

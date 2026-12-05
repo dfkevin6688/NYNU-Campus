@@ -119,14 +119,6 @@ final class UjingApi {
         return postLogin("login", body);
     }
 
-    static JSONObject checkLogin(String token) throws Exception {
-        return getBus("captchaHasLogin", null, token);
-    }
-
-    static JSONObject userInfo(String token) throws Exception {
-        return getBus("users/", null, token);
-    }
-
     static JSONObject scan(String token, String qrCode) throws Exception {
         return postBus("devices/scanWasherCode", new JSONObject().put("qrCode", qrCode), token);
     }
@@ -271,11 +263,6 @@ final class UjingApi {
 
     static JSONObject lastPayStatus(String token, String orderId) throws Exception {
         return getBus("app/payment/" + orderId + "/lastPayStatus", null, token);
-    }
-
-    /** Nordic 洗衣机：读到的设备状态/指令上报，云端回传明文指令。 */
-    static JSONObject nordicReport(String token, JSONObject report) throws Exception {
-        return postBus("ble/data/report/nordic", report, token);
     }
 
     static boolean succeeded(JSONObject result) {

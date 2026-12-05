@@ -53,9 +53,6 @@ const ujing = (() => {
   let pending = null;
   let initTimer = 0;
   let initRetry = 0;
-  let bleBusy = false;
-  let bleStarted = false;
-  let pendingBle = null;
   let nearbyStores = [];
   const nearbyWasherStatus = new Map();
   let nearbyUpdated = 0;
@@ -116,10 +113,6 @@ const ujing = (() => {
     payDeadline = 0;
     clearTimeout(payTimer);
     remainUntil = 0;
-    bleBusy = false;
-    bleStarted = false;
-    if (pendingBle?.timer) clearTimeout(pendingBle.timer);
-    pendingBle = null;
   }
 
   function stoppedError(value) {
@@ -174,25 +167,6 @@ const ujing = (() => {
     try { window.CampusAccount.ujingCall(id, op, JSON.stringify(params)); }
     catch { window.ujingResult(id, null, "无法连接 U净，请检查当前应用版本"); }
   }
-
-  window.ujingBleResult = (id, data, error) => {
-    if (pendingBle?.id !== id) return;
-    const request = pendingBle;
-    clearTimeout(request.timer);
-    pendingBle = null;
-    bleBusy = false;
-    if (error) {
-      if (stoppedError(error)) serviceClosed = true;
-      message = error;
-      display();
-      return;
-    }
-    bleStarted = true;
-    message = "启动指令已发送，等待机器启动…";
-    display();
-    setTimeout(loadOrder, 1500);
-    setTimeout(loadOrder, 4000);
-  };
 
   function pendingDeviceMessage(op, error) {
     if (op === "programs" && device?.reason) return device.reason + "。设备资料读取失败";
@@ -762,7 +736,7 @@ const ujing = (() => {
       : orderStatus[order?.status] || "订单状态待确认";
     const details = [order?.storeName, order?.deviceNo, order?.deviceWashModel?.workModelName].filter(Boolean);
     const payment = checkoutEnabled && Number(order?.status) === 10 && !paymentConfirmed && !payDeadline && !busy;
-    const reopen = Number(order?.status) === 20 && !bleBusy;
+    const reopen = Number(order?.status) === 20;
     let startNote = "";
     if (Number(order?.status) === 20) {
       startNote = "请在支付宝小程序中启动洗衣机；如果退出了，点下方按钮返回。";
@@ -864,7 +838,6 @@ const ujing = (() => {
       device.deviceName = result.deviceName || device.deviceName;
       device.deviceTypeId = result.deviceTypeId ?? device.deviceTypeId;
       device.moduleType = result.moduleType ?? device.moduleType;
-      device.macAddress = result.macAddress || device.macAddress || "";
       device.storeId = result.storeId;
       device.serviceSubjectId = result.serviceSubjectId;
       device.temperatureEnabled = enabled(result.isWashTemperatureEnable);
@@ -899,7 +872,6 @@ const ujing = (() => {
       device.storeName = result.storeName || device.storeName;
       device.deviceTypeId = result.deviceTypeId ?? device.deviceTypeId;
       device.moduleType = result.moduleType ?? device.moduleType;
-      device.macAddress = result.macAddress || device.macAddress || "";
       device.storeId = result.storeId || device.storeId || "";
       device.serviceSubjectId = result.serviceSubjectId || device.serviceSubjectId || subjectId;
       const seconds = Number(result.remainTime);
@@ -931,7 +903,7 @@ const ujing = (() => {
     const params = {deviceId: device.deviceId, deviceTypeId: device.deviceTypeId,
       storeId: device.storeId, washModelId: model.workModelId,
       serviceSubjectId: device.serviceSubjectId || subjectId,
-      macAddress: device.macAddress || "", moduleType: device.moduleType ?? -1};
+      moduleType: device.moduleType ?? -1};
     if (device.temperatureEnabled) params.washTemperatureId = temperature;
     call("createOrder", params, ({result}) => {
       device.orderId = String(result.orderId);
@@ -962,48 +934,6 @@ const ujing = (() => {
       if (data?.opened) message = "已打开支付宝，请从最近使用的小程序进入并启动";
       else message = "没有找到支付宝启动页，请到支付宝小程序里启动";
     });
-  }
-
-  function bleStart() {
-    if (bleBusy || bleStarted || !device?.orderId || Number(order?.status) !== 20) return;
-    if (!device.macAddress) { message = "这台机器没有蓝牙地址，请重新扫码"; display(); return; }
-    if (typeof window.CampusAccount?.ujingBleStart !== "function") {
-      message = "当前版本不支持蓝牙启动"; display(); return;
-    }
-    const id = "ujing-ble-" + Date.now() + "-" + (++requestId);
-    bleBusy = true;
-    message = "正在连接洗衣机…";
-    display();
-    const timer = setTimeout(() => {
-      if (pendingBle?.id !== id) return;
-      pendingBle = null;
-      bleBusy = false;
-      message = "蓝牙启动超时，请靠近机器重试";
-      display();
-    }, 45000);
-    pendingBle = {id, timer};
-    try {
-      window.CampusAccount.ujingBleStart(id, JSON.stringify({
-        deviceId: device.deviceId,
-        orderId: device.orderId,
-        macAddress: device.macAddress,
-        moduleType: device.moduleType,
-      }));
-    } catch {
-      clearTimeout(timer);
-      pendingBle = null;
-      bleBusy = false;
-      message = "无法调用蓝牙启动";
-      display();
-    }
-  }
-
-  function confirmBleStart() {
-    if (bleBusy || bleStarted || !device?.orderId || Number(order?.status) !== 20) return;
-    openSheet("确认启动洗衣机",
-      '<p>' + esc([deviceLabel(), device.storeName].filter(Boolean).join(" · ")) + '</p>' +
-      '<p class="foot">请确认已站在机器旁、机器内没有他人衣物，然后再启动。</p>',
-      btn("确认启动", "ujing-ble-confirm"));
   }
 
   function checkPay() {
@@ -1330,8 +1260,6 @@ const ujing = (() => {
     }
     if (stage !== "scanned") return;
     if (a === "ujing-reopen-alipay" && Number(order?.status) === 20) { reopenAlipay(); return; }
-    if (a === "ujing-ble-start") { confirmBleStart(); return; }
-    if (a === "ujing-ble-confirm" && $("dialog")?.open) { closeSheet(); bleStart(); return; }
     if (a === "ujing-review-order" && checkoutEnabled) { reviewOrder(); return; }
     if (a === "ujing-create-order" && checkoutEnabled) { createOrder(); return; }
     if (a === "ujing-alipay" && checkoutEnabled) { pay(); return; }
@@ -1353,7 +1281,7 @@ const ujing = (() => {
         clearDevice();
         device = {deviceId: data.deviceId || "", orderId: data.orderId,
           storeId: data.storeId || "", deviceTypeId: data.deviceTypeId || 0,
-          macAddress: data.macAddress || "", moduleType: data.moduleType ?? -1,
+          moduleType: data.moduleType ?? -1,
           serviceSubjectId: data.serviceSubjectId || subjectId};
       }
       stage = "scanned";
