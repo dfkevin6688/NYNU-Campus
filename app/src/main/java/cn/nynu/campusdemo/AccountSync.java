@@ -58,7 +58,7 @@ final class AccountSync {
     private final Set<String> fullCheckedIds = new java.util.LinkedHashSet<>();
     private int fullCompleted, fullSkipped;
     private String fullFirstIssue = "", fullLastIssue = "";
-    private final boolean school, grades, sessionOnly, power;
+    private final boolean school, grades, curriculum, sessionOnly, power;
     private final String kind;
     private final String reader, submit, academicEntry, academicReader, loginState;
     private final String powerMode, powerParams, powerRequestId;
@@ -116,6 +116,7 @@ final class AccountSync {
         this.powerRequestId = power ? powerRequestId : "";
         this.school = !power && !kind.equals("chaoxing") && !kind.equals("learning-cookie");
         this.grades = kind.equals("grades");
+        this.curriculum = kind.equals("curriculum");
         this.sessionOnly = kind.endsWith("-cookie");
         this.requestedAccount = school ? account : "";
         this.account = account;
@@ -471,7 +472,7 @@ final class AccountSync {
                 String args = JSONObject.quote(requestedAccount);
                 String academic = "(" + academicReader + ")";
                 String load = sessionOnly ? "{...identity,session:true}"
-                        : grades ? academic + "('grades',null," + args + ")"
+                        : grades || curriculum ? academic + "(" + JSONObject.quote(kind) + ",null," + args + ")"
                         : reader + ".then(async schedule=>{if(schedule.error)return schedule;"
                         + "const data=await " + academic + "('account',schedule," + args + ");"
                         + "return data.error?data:{...schedule,...data};})";
@@ -498,7 +499,7 @@ final class AccountSync {
                     }
                     JSONObject data = state.optJSONObject("result");
                     if (data == null) {schedule();return;}
-                    if (sessionOnly ? data.optBoolean("session") : data.has(grades ? "grades" : "courses")) finish(data,"",false);
+                    if (sessionOnly ? data.optBoolean("session") : data.has(curriculum ? "curriculum" : grades ? "grades" : "courses")) finish(data,"",false);
                     else finish(null,data.optString("error","读取教务数据失败"),"login_required".equals(data.optString("code")));
                 } catch (Exception e) { finish(null,"教务数据格式异常",false); }
             });

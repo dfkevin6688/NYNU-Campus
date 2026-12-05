@@ -14,8 +14,8 @@ android {
         applicationId 'cn.nynu.campusdemo'
         minSdk 26
         targetSdk 34
-        versionCode 33
-        versionName '0.3.2'
+        versionCode 34
+        versionName '0.3.3'
         def origin = providers.gradleProperty('nynuServiceOrigin').orElse('').get()
         if (origin && !origin.matches('https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9_-]+)?/?')) {
             throw new GradleException('nynuServiceOrigin must be an HTTPS origin')

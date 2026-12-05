@@ -30,6 +30,8 @@ public class MainActivity extends Activity {
     private static final int LIBRARY_SYNC = 141;
     private static final int LIBRARY_RENEW = 142;
     private static final int UJING_BLE_REQUEST = 143;
+    private TrajectorySync trajectorySync;
+    private String trajectoryRequest = "";
     private String libraryRequest = "";
     private String libraryRenewRequest = "";
     private WebView libraryScreen;
@@ -208,6 +210,37 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface public String appVersion() { return network.version(); }
+        @JavascriptInterface public void syncTrajectory(String id, String account) {
+            if (id == null || !id.matches("[A-Za-z0-9_-]{1,64}") ||
+                    account == null || !account.matches("[A-Za-z0-9-]{4,40}")) return;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing() || mainBridge != this || screen == null
+                        || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
+                WebView origin = screen;
+                if (trajectorySync != null) {
+                    deliverTrajectory(origin, id, null, "正在读取，请稍后重试");
+                    return;
+                }
+                trajectoryRequest = id;
+                try {
+                    trajectorySync = new TrajectorySync(MainActivity.this, root, account, (rows, error) -> {
+                        if (!id.equals(trajectoryRequest)) return;
+                        clearTrajectorySync();
+                        deliverTrajectory(origin, id, rows, error);
+                    });
+                    trajectorySync.start();
+                } catch (Exception failure) {
+                    clearTrajectorySync();
+                    deliverTrajectory(origin, id, null, "无法开始读取轨迹，请重试");
+                }
+            });
+        }
+        @JavascriptInterface public void cancelTrajectorySync(String id) {
+            if (id == null || id.isEmpty()) return;
+            runOnUiThread(() -> {
+                if (mainBridge == this && id.equals(trajectoryRequest)) clearTrajectorySync();
+            });
+        }
         @JavascriptInterface public void openProjectRepository() {
             runOnUiThread(() -> {
                 if (isDestroyed() || screen == null || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
@@ -285,8 +318,14 @@ public class MainActivity extends Activity {
                                                boolean remember, boolean manualSaved) {
             long loginStarted = SystemClock.elapsedRealtime();
             runOnUiThread(() -> {
-                if (!(screen != null && "file:///android_asset/index.html".equals(screen.getUrl())) || sync != null || clearingSession) return;
-                if (!"account".equals(kind) && !"chaoxing".equals(kind) && !"grades".equals(kind)
+                if (screen == null || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
+                if (sync != null || clearingSession) {
+                    if ("curriculum".equals(kind)) {
+                        screen.evaluateJavascript("window.accountResult(null,\"其他校园数据正在同步，请稍后检索\",false)", null);
+                    }
+                    return;
+                }
+                if (!"account".equals(kind) && !"chaoxing".equals(kind) && !"grades".equals(kind) && !"curriculum".equals(kind)
                         && !"school-cookie".equals(kind) && !"learning-cookie".equals(kind)) return;
                 try {
                     interruptedSync = "";
@@ -1608,6 +1647,20 @@ public class MainActivity extends Activity {
             }
         });
     }
+    private void clearTrajectorySync() {
+        trajectoryRequest = "";
+        if (trajectorySync != null) trajectorySync.close();
+        trajectorySync = null;
+    }
+
+    private void deliverTrajectory(WebView origin, String id, String rows, String error) {
+        if (origin != screen || isDestroyed() || isFinishing()
+                || !"file:///android_asset/index.html".equals(origin.getUrl())) return;
+        origin.evaluateJavascript("window.trajectoryResult?.(" + JSONObject.quote(id) + ","
+                + (rows == null ? "null" : JSONObject.quote(rows)) + ","
+                + (error == null ? "null" : JSONObject.quote(error)) + ")", null);
+    }
+
     void librarySilentResult(String id, boolean renew, JSONObject data, String issue) {
         if (librarySync != null) librarySync.close();
         librarySync = null;
@@ -1773,6 +1826,7 @@ public class MainActivity extends Activity {
         root.post(() -> {
             if (isFinishing() || isDestroyed() || screen != null) return;
             // Allow separate onRenderProcessGone callbacks to handle their own views first.
+            clearTrajectorySync();
             if (sync != null) {
                 AccountSync active = sync;
                 sync = null;
@@ -1875,6 +1929,7 @@ public class MainActivity extends Activity {
         mainBridge = null;
         if (sync != null) sync.close();
         if (librarySync != null) librarySync.close();
+        clearTrajectorySync();
         if (ujingBle != null) { ujingBle.cancel(); ujingBle = null; }
         network.close();
         if (library != null) library.close();

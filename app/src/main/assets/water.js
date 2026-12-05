@@ -219,9 +219,13 @@ const water = (() => {
       ' <small>L</small></span><small>本机累计 · 按每次接水</small></div>';
   }
 
-  function refreshToday() {
-    if (!accepted() || typeof window.CampusAccount?.ilifeCall !== "function" ||
-        todayBillState === "loading" || Date.now() - todayBillAttempt < 300000) return;
+  function refreshToday(manual = false) {
+    if (typeof window.CampusAccount?.ilifeCall !== "function" || todayBillState === "loading") return;
+    if (!accepted()) {
+      if (manual) notice("请先在喝水页登录");
+      return;
+    }
+    if (!manual && Date.now() - todayBillAttempt < 300000) return;
     const version = sessionVersion;
     todayBillAttempt = Date.now();
     todayBillState = "loading";
@@ -237,7 +241,11 @@ const water = (() => {
         todayBill = {date: data.date, cents: data.cents};
         todayBillState = "";
       }
-      if (tab === "home") render();
+      if (tab === "home") {
+        render();
+        if (manual) notice(data?.loggedIn === false ? "请先在喝水页登录" :
+          todayBillState === "error" ? "账单刷新失败，请重试" : "账单已刷新");
+      }
     };
     call("todaySpend", {}, finish, (error, data) => finish(data, error), 90000);
   }
@@ -806,5 +814,5 @@ const water = (() => {
     });
   }
 
-  return { page, action, init, todaySummary, refreshToday };
+  return { page, action, init, todaySummary, refreshToday, todayRefreshing: () => todayBillState === "loading" };
 })();

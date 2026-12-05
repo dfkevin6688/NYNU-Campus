@@ -289,6 +289,7 @@ final class UjingApi {
             case 401: return "U净登录已过期，请重新登录";
             case 429: return "请求太频繁，请稍后重试";
             case 1002: return "请求参数不对";
+            case 2005: return "洗衣机已停用（每日 22:30–次日 06:00），请 06:00 后再使用";
             case 1614: return "U净未返回此洗衣房的汇总状态（1614），可扫码查单台";
             case -999: return "U净返回了无法读取的结果";
             default: return msg == null || msg.isEmpty() ? ("操作失败（" + code + "）") : msg;

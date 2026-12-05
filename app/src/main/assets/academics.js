@@ -48,6 +48,7 @@ function setSchoolAccount(account, name = "") {
   localStorage.setItem(schoolAccountKey, JSON.stringify(account));
   dormPower.clear();
   libraryPersonal.clear();
+  trajectory.clear();
   activeSchoolAccount = account;
   clearSyncResults("grades");
   gradeFilter = "current";
@@ -181,8 +182,7 @@ function gradesPage() {
       ? syncEmpty("grades") + syncCard("grades")
       : syncCard("grades") + '<div class="assignment-tools grade-tools">' +
     swipeFilters([["current","本学期成绩"],["history","历史成绩"]], gradeFilter, "grade-filter-") +
-    '<button class="tinybtn" data-act="sync-grades" ' + (connection ? "disabled" : "") + '>' +
-    (syncing ? "同步中…" : "刷新") + '</button></div>' +
+    refreshButton("刷新成绩", "sync-grades", {loading:syncing, disabled:!!connection, text:"刷新"}) + '</div>' +
     swipeViewport(gradeContent(gradeFilter, snapshot), true));
 }
 function gradeContent(filter, snapshot = cachedGrades()) {

@@ -30,6 +30,13 @@ const icon = (name) =>
   '<svg class="ico" aria-hidden="true" viewBox="0 0 24 24">' +
   paths[name] +
   "</svg>";
+function setFoldExpanded(button, body, open) {
+  button.setAttribute("aria-expanded", String(open));
+  body.classList.toggle("expanded", open);
+  body.toggleAttribute("inert", !open);
+  if (open) body.removeAttribute("aria-hidden");
+  else body.setAttribute("aria-hidden", "true");
+}
 const tabs = [
   ["home", "今天"],
   ["grid", "课表"],
@@ -596,6 +603,16 @@ const dormPower = (() => {
   const powerSupported = () => nativeApp && typeof window.CampusAccount?.powerQuery === "function";
   const schoolLinked = () => validSchoolAccount(activeSchoolAccount) && !loginRequired.has("school");
   const otherBusy = () => !!connection || loggingOut;
+  const settlementText = "官方每日 22:40–次日 02:30 结算，期间电费暂时无法查询。";
+  const settlementUnavailable = "22:40–02:30 不可用";
+  const settling = () => {
+    const fields = new Intl.DateTimeFormat("en-GB", {
+      timeZone:"Asia/Shanghai", hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+    }).formatToParts(new Date());
+    const part = name => Number(fields.find(entry => entry.type === name)?.value || 0);
+    const minutes = part("hour") * 60 + part("minute");
+    return minutes >= 22 * 60 + 40 || minutes < 2 * 60 + 30;
+  };
   const error = code => Object.assign(new Error(code), {code});
   const parse = value => { if (typeof value !== "string") return value; try { return JSON.parse(value); } catch { return null; } };
   let current = null, serial = 0, generation = 0, wizard = null, code = "", reading = false, issueText = "";
@@ -606,11 +623,7 @@ const dormPower = (() => {
     const button = document.querySelector('[data-act="power-toggle-' + key + '"]');
     const body = document.getElementById("dorm-fold-" + key);
     if (!button || !body) return;
-    button.setAttribute("aria-expanded", String(folds[key]));
-    body.classList.toggle("expanded", folds[key]);
-    body.toggleAttribute("inert", !folds[key]);
-    if (folds[key]) body.removeAttribute("aria-hidden");
-    else body.setAttribute("aria-hidden", "true");
+    setFoldExpanded(button, body, folds[key]);
   }
   function fold(key, iconName, label, tag, body) {
     const open = folds[key];
@@ -744,6 +757,9 @@ const dormPower = (() => {
       '<small>度</small></div>' +
       '<div class="dorm-head-sub">' + (latest ? "最近查询 " + localStamp(latest.t) : "本机还没有查询记录") +
       "</div></section>";
+    const settlement = '<p class="dorm-settlement' + (settling() ? " active" : "") + '">' +
+      "<strong>结算时段</strong> " + settlementText +
+      (settling() ? " 当前正在结算，请 02:30 后再试。" : "") + "</p>";
 
     const metrics = '<div class="dorm-metrics">' +
       metric(stat.rate == null ? "—" : stat.rate.toFixed(2), "日均用电", "度 / 天") +
@@ -775,19 +791,20 @@ const dormPower = (() => {
       "</ul>") : "";
 
     const actions = '<div class="dorm-actions">' +
-      btn("刷新电量", "power-read") + btn("更换宿舍", "power-pick") +
+      refreshButton("刷新电量", "power-read", {loading:reading, disabled:reading || otherBusy() || !!current, text:"刷新电量"}) +
+      btn("更换宿舍", "power-pick") +
       btn("清除本机记录", "power-clear", "tinybtn") + "</div>";
 
     return back + title("宿舍电量", empty ? "再多查询几次就能算出日均" : summary) +
-      '<div class="dorm-page">' + head + metrics + trendCard + historyCard + topCard + actions + "</div>";
+      '<div class="dorm-page">' + head + settlement + metrics + trendCard + historyCard + topCard + actions + "</div>";
   }
   function card() {
     if (!nativeApp) return "";
     const room = getRoom(), last = room && getReading();
     let main = "—", detail, label = "", action = "", disabled = false;
     if (!powerSupported()) detail = "此功能需要更新应用";
-    else if (reading) { detail = "正在查询…"; label = "查询中"; disabled = true; }
-    else if (otherBusy() || current || code === "busy") { detail = "正在同步其他数据，请稍后"; label = "刷新"; disabled = true; }
+    else if (reading) { detail = "正在查询…"; label = "查询中"; action = "power-read"; disabled = true; }
+    else if (otherBusy() || current || code === "busy") { detail = "正在同步其他数据，请稍后"; label = "刷新"; action = "power-read"; disabled = true; }
     else if (!schoolLinked() || code === "login_required") { detail = "需要先登录学校账号"; label = "去登录"; action = "power-login"; }
     else if (code) {
       if (last) main = last.power;
@@ -801,8 +818,9 @@ const dormPower = (() => {
       detail = last ? "" : "尚未查询";
       label = "刷新"; action = "power-read";
     }
+    if (settling() && !detail) detail = settlementUnavailable;
     const control = !label ? "" : action === "power-read"
-      ? todayRefreshButton(label === "重试" ? "重试刷新宿舍电量" : "刷新宿舍电量", "power-read", disabled || reading)
+      ? refreshButton(label === "重试" ? "重试刷新宿舍电量" : "刷新宿舍电量", "power-read", {loading:reading, disabled})
       : disabled ? '<button type="button" class="tinybtn" disabled>' + esc(label) + "</button>"
       : btn(esc(label), action);
     const open = '<button type="button" class="dorm-power-open" data-act="power-detail">' +
@@ -815,9 +833,13 @@ const dormPower = (() => {
     const footer = '<div class="today-mini-footer">' + btn("查看全部 " + icon("arrow"), "power-detail") + "</div>";
     return '<section class="card dorm-power today-square-card" data-card="power" aria-label="宿舍电量">' + heading + open + footer + "</section>";
   }
-  async function refresh() {
+  async function refresh(autoRetry = false) {
     const room = getRoom();
     if (!room || reading || otherBusy() || current || !powerSupported() || !schoolLinked()) return;
+    if (settling()) {
+      notice(settlementUnavailable);
+      return;
+    }
     const before = generation;
     reading = true;
     code = "";
@@ -835,7 +857,14 @@ const dormPower = (() => {
       recordReading(Number(Number(raw).toFixed(2)), result.at);
       return true;
     } catch (issue) {
-      if (generation === before) setCode(issue.code || "upstream");
+      if (generation === before) {
+        if (!autoRetry && /自动登录未完成/.test(issueText || "")) {
+          notice("正在完成学校自动登录，马上重试…", 2200);
+          setTimeout(() => { if (generation === before) void refresh(true); }, 900);
+          return;
+        }
+        setCode(issue.code || "upstream");
+      }
     } finally {
       if (generation === before) { reading = false; render(); }
     }
@@ -1691,22 +1720,24 @@ const libraryPersonal = (() => {
     }).join("") + "</ul>";
   }
   function page() {
-    const info = active ? "正在同步…" : message || (!supported() ? "还不能同步个人数据，请先验证学校登录是否能安全返回图书馆。" :
-      result ? "上次同步：" + new Date(result.at).toLocaleString("zh-CN", {timeZone:"Asia/Shanghai", hour12:false}) :
-      "还未同步。只有点「手动同步」才会读取个人数据。");
+    const info = active ? "正在同步…" : message || (!supported() ? "当前版本无法同步借阅记录。" : "");
     const books = (rows, detailKey, label) => rows.length ? '<ul class="lib-personal-list">' + rows.map(row =>
       "<li><strong>" + (rowText(row?.title) || "未命名") + "</strong><small>" + label + rowText(row?.[detailKey]) + "</small></li>"
     ).join("") + "</ul>" : '<p class="foot">暂无记录</p>';
     const value = result?.value;
     const fromHome = libraryPersonalFromHome;
+    const last = result ? new Date(result.at) : null;
+    const stamp = last ? '<div class="lib-personal-stamp"><span>上次同步</span><time datetime="' +
+      last.toISOString() + '">' + esc(last.toLocaleString("zh-CN", {timeZone:"Asia/Shanghai", hour12:false})) +
+      '</time></div>' : '<small class="lib-personal-stamp">尚未同步</small>';
+    const controls = '<div class="lib-personal-sync">' + stamp +
+      refreshButton("刷新图书馆借阅", "sync-library-personal", {loading:!!active, disabled:!supported() || !!(active || renewJob)}) +
+      '</div>';
+    const truncated = value && (value.currentTotal > value.current.length || value.historyTotal > value.history.length);
     return btn(fromHome ? "‹ 返回今天" : "‹ 返回图书检索", fromHome ? "go-home" : "go-library", "tinybtn academic-back") +
-      title("我的图书馆", "个人服务 · 仅手动同步") +
-      '<section class="card lib-personal-card"><div class="panelhead"><h2>个人信息</h2>' +
-      '<button type="button" class="tinybtn" data-act="sync-library-personal"' + (!supported() || active || renewJob ? " disabled" : "") +
-      ">" + (active ? "同步中" : "手动同步") + '</button></div><p class="foot" role="status">' + esc(info) + "</p>" +
-      (value ? "<p>" + rowText(value.profile.status) + "</p>" +
-        (value.currentTotal > value.current.length || value.historyTotal > value.history.length ?
-          '<p class="foot">每类显示最近同步的前 20 条记录。</p>' : "") : "") + "</section>" +
+      title("我的图书馆", "", controls) +
+      (info ? '<p class="foot lib-personal-status" role="status">' + esc(info) + '</p>' : '') +
+      (truncated ? '<p class="foot lib-personal-status">每类显示最近同步的前 20 条记录。</p>' : '') +
       (value ? '<section class="card lib-personal-card"><h2>当前在借</h2>' + currentLoans(value.current) + "</section>" +
         '<section class="card lib-personal-card"><h2>借阅历史</h2>' + books(value.history,"returnedDate","归还：") + "</section>" : "");
   }
@@ -1715,20 +1746,22 @@ const libraryPersonal = (() => {
 
 function waterEntry() {
   if (!nativeApp || typeof window.CampusAccount?.ilifeCall !== "function") return "";
-  const refresh = todayRefreshButton("刷新喝水账单", "refresh-today-water", false);
+  const refresh = refreshButton("刷新喝水账单", "refresh-today-water", {loading:water.todayRefreshing()});
   return todayUtilityCard("喝水", "drop", water.todaySummary(), "go-water", "去接水", refresh, "water");
 }
 
 function ujingEntry() {
   if (!nativeApp) return "";
   const {content, refreshable, loading} = ujing.todaySummary();
-  const refresh = refreshable ? todayRefreshButton("刷新收藏洗衣机状态", "refresh-today-washers", loading) : "";
+  const refresh = refreshable ? refreshButton("刷新收藏洗衣机状态", "refresh-today-washers", {loading}) : "";
   return todayUtilityCard("洗衣", "washer", content, "go-ujing", "去洗衣", refresh, "ujing");
 }
 
-function todayRefreshButton(label, action, loading) {
-  return '<button type="button" class="tinybtn today-refresh" data-act="' + action + '" aria-label="' + esc(label) +
-    '" title="' + esc(label) + '"' + (loading ? ' disabled aria-busy="true"' : '') + '>' + icon("refresh") + '</button>';
+function refreshButton(label, action, {loading = false, disabled = loading, text = "", style = "tinybtn"} = {}) {
+  return '<button type="button" class="' + style + ' refresh-button' + (text ? "" : " refresh-icon") +
+    '" data-act="' + action + '" aria-label="' + esc(loading ? label + "，正在读取" : label) + '" title="' + esc(label) +
+    '"' + (disabled || loading ? ' disabled' : '') + (loading ? ' aria-busy="true"' : '') +
+    '>' + icon("refresh") + (text ? '<span>' + esc(text) + '</span>' : '') + '</button>';
 }
 
 function todayUtilityCard(label, glyph, content, action, link, control = "", cardId = "") {
@@ -1741,12 +1774,222 @@ function todayUtilityCard(label, glyph, content, action, link, control = "", car
 function libraryEntry() {
   if (!nativeApp || typeof window.CampusAccount?.libraryCall !== "function") return "";
   const {content, loading, refreshable} = libraryPersonal.todaySummary();
-  const refresh = refreshable ? todayRefreshButton("刷新我的图书馆", "sync-library-personal", loading) : "";
+  const refresh = refreshable ? refreshButton("刷新我的图书馆", "sync-library-personal", {loading}) : "";
   return todayUtilityCard("图书馆", "book", content, "go-library", "检索图书", refresh, "library");
 }
 
+const trajectory = (() => {
+  let rows = [];
+  let loadedAccount, savedAt = 0, pending = null, issue = "", serial = 0;
+  const dayFolds = new Map();
+  const supported = () => nativeApp && typeof window.CampusAccount?.syncTrajectory === "function";
+  const timePattern = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+  const cacheKey = account => "nynu-trajectory-v1:" + account.toLowerCase();
+  function clean(records) {
+    if (!Array.isArray(records)) return [];
+    const seen = new Set();
+    return records.filter(record => {
+      if (typeof record?.time !== "string" || !timePattern.test(record.time) ||
+          typeof record.place !== "string" || !record.place.trim() || record.place.length > 120) return false;
+      const key = record.time + "\n" + record.place;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).sort((a, b) => b.time.localeCompare(a.time)).slice(0, 500);
+  }
+  function loadCache() {
+    const account = validSchoolAccount(activeSchoolAccount) ? activeSchoolAccount : null;
+    if (account === loadedAccount) return;
+    loadedAccount = account;
+    const cached = account ? readAcademicCache(cacheKey(account)) : null;
+    rows = clean(cached?.rows);
+    savedAt = Number.isSafeInteger(cached?.at) && cached.at > 0 && cached.at <= Date.now() ? cached.at : 0;
+  }
+  window.trajectoryResult = (id, raw, error) => {
+    if (pending?.id !== id) return;
+    const {account, timer, autoRetry} = pending;
+    pending = null;
+    clearTimeout(timer);
+    if (account !== activeSchoolAccount) return;
+    let incoming = [];
+    if (!error && typeof raw === "string" && raw.length <= 40000) {
+      try { incoming = clean(JSON.parse(raw)); } catch {}
+    }
+    if (incoming.length) {
+      rows = clean([...incoming, ...rows]);
+      const at = Date.now();
+      try {
+        localStorage.setItem(cacheKey(account), JSON.stringify({at, rows}));
+        savedAt = at;
+      } catch { issue = "已读取，暂时无法保存到本机"; }
+    } else if (!autoRetry && /统一认证未完成/.test(error || "")) {
+      issue = "";
+      notice("正在完成学校认证，马上重试…", 2200);
+      setTimeout(() => {
+        if (account === activeSchoolAccount && (tab === "home" || tab === "trajectory")) open(true);
+      }, 900);
+    } else issue = error || "暂时未能读取轨迹，请重试";
+    if (tab === "home" || tab === "trajectory") render();
+  };
+  function card() {
+    if (!supported()) return "";
+    loadCache();
+    const content = rows.length ? '<div class="today-summary today-trajectory">' + rows.slice(0, 2).map(row =>
+      '<div><strong title="' + esc(row.place) + '">' + esc(row.place) +
+      '</strong><small>' + esc(row.time.slice(5, 16)) + '</small></div>').join("") + '</div>' :
+      '<p class="today-mini-empty">查看校园地点和时间</p>';
+    const refresh = refreshButton("刷新行为轨迹", "trajectory-read",
+      {loading:!!pending, style:"tinybtn today-refresh"});
+    return todayUtilityCard("行为轨迹", "pin", content, "go-trajectory", "查看轨迹", refresh, "trajectory");
+  }
+  function page() {
+    loadCache();
+    const byDate = new Map();
+    for (const row of rows) {
+      const day = row.time.slice(0, 10);
+      if (!byDate.has(day)) byDate.set(day, []);
+      byDate.get(day).push(row);
+    }
+    const list = [...byDate].map(([day, events], index) => {
+      const open = dayFolds.get(day) ?? index === 0;
+      return '<section class="card dorm-fold trajectory-day"><h2>' +
+        '<button type="button" class="dorm-fold-head" data-act="trajectory-toggle-' + esc(day) +
+        '" aria-expanded="' + open + '" aria-controls="trajectory-day-' + esc(day) + '">' +
+        '<strong>' + esc(day) + '</strong><span class="dorm-tag">' + events.length + ' 条</span>' +
+        '<span class="dorm-chevron">' + icon("arrow") + '</span></button></h2>' +
+        '<div id="trajectory-day-' + esc(day) + '" class="dorm-fold-body' + (open ? " expanded" : "") + '"' +
+        (open ? "" : ' inert aria-hidden="true"') + '><div class="dorm-fold-inner"><ol class="trajectory-events">' +
+        events.map(row => '<li><time datetime="' + esc(row.time.replace(" ", "T")) + '">' +
+          esc(row.time.slice(11)) + '</time><strong>' + esc(row.place) + '</strong></li>').join("") +
+        '</ol></div></div></section>';
+    }).join("");
+    const last = savedAt ? new Date(savedAt) : null;
+    const timestamp = last ? new Intl.DateTimeFormat("sv-SE", {
+      timeZone:"Asia/Shanghai", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit"
+    }).format(last) : "";
+    const lastSync = last ? '<div class="trajectory-last-sync"><span>上次同步</span><time datetime="' +
+      last.toISOString() + '">' + esc(timestamp) + '</time></div>' : "";
+    const status = pending ? "正在读取轨迹…" : issue || (savedAt ? "" : "尚未读取轨迹");
+    const refresh = refreshButton(rows.length ? "刷新行为轨迹" : "读取行为轨迹", "trajectory-read", {loading:!!pending});
+    const controls = '<div class="trajectory-heading-actions">' + lastSync + refresh + '</div>';
+    const sync = status ? '<p class="foot trajectory-status" role="status">' + esc(status) + '</p>' : "";
+    return btn("‹ 返回今天", "go-home", "tinybtn academic-back") +
+      title("行为轨迹", "学校门户记录", controls) + sync + list;
+  }
+  function open(autoRetry = false) {
+    if (!supported() || pending) return;
+    const account = activeSchoolAccount;
+    if (!validSchoolAccount(account)) { openSchoolLogin(); return; }
+    loadCache();
+    const id = "trajectory-" + Date.now() + "-" + (++serial);
+    const timer = setTimeout(() => {
+      window.CampusAccount?.cancelTrajectorySync?.(id);
+      window.trajectoryResult(id, null, "读取轨迹超时，请重试");
+    }, 48000);
+    pending = {id, account, timer, autoRetry};
+    issue = "";
+    render();
+    try { window.CampusAccount.syncTrajectory(id, account); }
+    catch { window.trajectoryResult(id, null, "无法开始读取轨迹，请重试"); }
+  }
+  function toggle(day) {
+    const body = $("trajectory-day-" + day);
+    const button = body?.previousElementSibling?.querySelector("button");
+    if (!button) return;
+    const expanded = button.getAttribute("aria-expanded") !== "true";
+    dayFolds.set(day, expanded);
+    setFoldExpanded(button, body, expanded);
+  }
+  function clear() {
+    if (pending) {
+      clearTimeout(pending.timer);
+      window.CampusAccount?.cancelTrajectorySync?.(pending.id);
+      pending = null;
+    }
+    loadedAccount = undefined;
+    rows = [];
+    savedAt = 0;
+    issue = "";
+    dayFolds.clear();
+  }
+  return {card, page, open, toggle, clear, forget: account => localStorage.removeItem(cacheKey(account))};
+})();
+
+const curriculum = (() => {
+  let selected = 0, issue = "";
+  const key = account => "nynu-curriculum-v1:" + account;
+  const cached = () => validSchoolAccount(activeSchoolAccount) ? readAcademicCache(key(activeSchoolAccount)) : null;
+  const semesters = ["大一", "大二", "大三", "大四"].flatMap((year, offset) =>
+    [{label:year + "上", offset, half:1}, {label:year + "下", offset, half:2}]);
+  function accept(result) {
+    const {schoolAccount, curriculum: data} = result || {};
+    if (schoolAccount !== activeSchoolAccount || !Number.isInteger(data?.year) || !data.major ||
+        !Array.isArray(data.courses) || !data.courses.length || !Array.isArray(data.senior)) {
+      throw new Error("培养方案未返回完整结果，请重试");
+    }
+    localStorage.setItem(key(schoolAccount), JSON.stringify(data));
+  }
+  function card() {
+    if (!nativeApp) return "";
+    const data = cached();
+    const content = data ? '<div class="today-summary"><strong title="' + esc(data.major) + '">' +
+      esc(data.major) + '</strong><small>' + data.year + ' 级 · 四年课程</small></div>' :
+      '<p class="today-mini-empty">查看大学四年课程</p>';
+    return todayUtilityCard("培养规划", "book", content, "go-curriculum", "查看规划", "", "curriculum");
+  }
+  function semesterCard(data) {
+    const {label, offset, half} = semesters[selected];
+    const year = data.year + offset;
+    const own = data.courses.filter(row => row.term === year + "-" + half);
+    const reference = (data.reference?.length ? data.reference : data.senior || [])
+      .filter(row => row.term === (data.seniorYear + offset) + "-" + half);
+    const courses = new Map((own.length ? own : reference).map(row => [row.code, row]));
+    const source = own.length ? year + "–" + (year + 1) + " 学年 · 本人培养方案" :
+      reference.length ? data.seniorYear + " 级同专业参考 · 本校教务培养方案" : "";
+    const content = courses.size ? '<ul class="lib-personal-list curriculum-courses">' + [...courses.values()].map(row =>
+      '<li><strong>' + esc(row.name) + '</strong><small>' +
+      [row.credits ? row.credits + " 学分" : "", row.category, row.method].filter(Boolean).map(esc).join(" · ") +
+      '</small></li>').join("") + '</ul>' : '<p class="foot">教务暂未返回这个学期的课程</p>';
+    return '<section class="card curriculum-semester"><h2>' + label + '</h2>' +
+      (source ? '<p class="foot">' + esc(source) + '</p>' : "") + content + '</section>';
+  }
+  function page() {
+    const data = cached();
+    const pending = connection === "curriculum";
+    const refresh = refreshButton(data ? "刷新培养规划" : "检索培养规划", "curriculum-refresh",
+      {loading:pending, text:data ? "" : "检索"});
+    const header = btn("‹ 返回今天", "go-home", "tinybtn academic-back") +
+      title("培养规划", data ? esc(data.year + " 级 · " + data.major) : "学校教务平台", '<div class="curriculum-refresh">' + refresh + '</div>');
+    const status = pending ? "正在检索教务培养方案…" : issue;
+    const statusLine = status ? '<p class="foot" role="status">' + esc(status) + '</p>' : "";
+    if (!data) return header + statusLine + (status ? "" : '<div class="card"><p>使用校园账号读取本人主修的培养方案。</p></div>');
+    const tabs = '<div class="curriculum-tabs" role="group" aria-label="选择培养规划学期" data-option-group="curriculum-semester">' +
+      '<span class="option-pill" aria-hidden="true" hidden></span>' +
+      semesters.map(({label}, index) => '<button type="button" class="tinybtn" data-act="curriculum-term-' + index +
+        '" aria-pressed="' + (index === selected) + '">' + label + '</button>').join("") + '</div>';
+    const note = data.practiceIssue ? '<p class="foot">' + esc(data.practiceIssue) + '</p>' : "";
+    return header + tabs + statusLine + note + semesterCard(data);
+  }
+  function refresh() {
+    if (connection) { notice("其他数据正在同步，请稍后检索"); return; }
+    if (!validSchoolAccount(activeSchoolAccount)) { openSchoolLogin(); return; }
+    issue = "";
+    void runAccount("curriculum",null,true);
+  }
+  function pick(index) {
+    if (index === selected) return;
+    const restoreFocus = document.activeElement?.dataset.act === "curriculum-term-" + index;
+    selected = index;
+    render();
+    if (restoreFocus) document.querySelector('.curriculum-tabs [aria-pressed="true"]')?.focus({preventScroll:true});
+  }
+  return {card,page,accept,refresh,reset:() => { selected = 0; issue = ""; },
+    missing:() => !cached(), pick, fail:message => { issue = message; },
+    forget:account => localStorage.removeItem(key(account))};
+})();
+
 const HOME_CARD_ORDER_KEY = "nynu-home-card-order-v1";
-const HOME_CARD_DEFAULT = ["power", "homework", "water", "ujing", "library", "grades"];
+const HOME_CARD_DEFAULT = ["power", "homework", "water", "ujing", "library", "grades", "trajectory", "curriculum"];
 
 function homeCardOrder() {
   let saved = [];
@@ -1797,6 +2040,8 @@ function home() {
       {id: "library", html: libraryEntry()},
       {id: "grades", html: todayUtilityCard("成绩查询", "chart", '<p class="today-mini-empty">本学期和历史成绩</p>',
         "grades", "查看成绩", "", "grades")},
+      {id: "trajectory", html: trajectory.card()},
+      {id: "curriculum", html: curriculum.card()},
     ]).map(card => card.html).join("") + '</div>';
 }
 function timetableDate(day, selectedWeek = week) {
@@ -1966,11 +2211,8 @@ function tasks() {
   return (
     heading + '<div class="assignment-tools">' +
     swipeFilters(groups.map(([id, label, items]) => [id, label + " " + items.length]), taskFilter, "filter-") +
-    '<button class="theme-switch" aria-label="刷新作业" title="刷新作业" data-act="sync" ' +
-    (connection ? "disabled" : "") +
-    ">" +
-    icon("refresh") +
-    "</button></div>" +
+    refreshButton("刷新作业", "sync", {loading:homeworkBusy, disabled:!!connection, style:"theme-switch"}) +
+    "</div>" +
     swipeViewport(taskContent(taskFilter, all, groups), true)
   );
 }
@@ -2147,12 +2389,13 @@ function render() {
   document.body.classList.toggle("schedule-page", tab === "grid");
   document.body.classList.toggle("school-login-screen", tab === "schoolLogin");
   const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage, water: water.page, ujing: ujing.page,
-    power: dormPower.page, library: library.page, libraryDetail: library.detailPage, libraryPersonal: libraryPersonal.page };
+    power: dormPower.page, library: library.page, libraryDetail: library.detailPage, libraryPersonal: libraryPersonal.page,
+    trajectory: trajectory.page, curriculum: curriculum.page };
   const dockTab = tab === "exams" ? "grid" : tab;
   const selectedTab = tabs.some(([name]) => name === dockTab) ? dockTab : "home";
   const main = $("main");
   const content = pages[tab]();
-  const pills = tab === "ujing" || tab === "grid" ? captureOptionPills(main) : null;
+  const pills = tab === "ujing" || tab === "grid" || tab === "curriculum" ? captureOptionPills(main) : null;
   main.innerHTML = content;
   if (pills) placeOptionPills(main, pills);
   if (tab === "library") library.queueMore();
@@ -2398,6 +2641,7 @@ let nativeResult;
 const providers = {
   account: {label: "学校账号", user: "学号", icon: "grid", purpose: "同步本学期课表", progress: "正在同步课表…", success: "课表已同步"},
   grades: {label: "学校账号", user: "学号", icon: "book", purpose: "查询入学以来的本人有效成绩", progress: "正在同步成绩…", success: "成绩已同步"},
+  curriculum: {label: "学校账号", progress: "正在检索培养方案…", success: "培养方案已获取"},
   chaoxing: {label: "学习通", user: "手机号", icon: "book", purpose: "同步本学期的待做作业", progress: "正在同步作业…", success: "作业已同步"},
   "school-cookie": {label: "学校账号", user: "学号", icon: "profile", purpose: "同步姓名与学号", progress: "正在同步学校账号…", success: "学校账号已同步"},
   "learning-cookie": {label: "学习通", progress: "正在更新 Cookie…", success: "学习通 Cookie 已更新"},
@@ -2623,6 +2867,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
     if (kind === "account") {
       if (!window.acceptPortalWeek(data, true, true)) throw new Error("课表未保存，请重试");
     } else if (kind === "grades") acceptGrades(data);
+    else if (kind === "curriculum") curriculum.accept(data);
     else if (kind === "chaoxing") {
       if (catalog || Array.isArray(data.courseCatalog)) receiveLearningCatalog(data.courseCatalog);
       if (inboxCourses) {
@@ -2696,6 +2941,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
         schoolBusy ? credentials?.account || activeSchoolAccount || "" : "");
     }
     else if (kind === "grades") gradeError = issue;
+    else if (kind === "curriculum") curriculum.fail(issue);
     else if (!quiet && !syncProgressProfileOnly(kind)) openSheet("同步未完成",
       esc(syncStages[syncHistory[kind].phases.at(-1).id] + " · " + issue),
       btn("重试", full ? "sync-homework-full" : "sync-retry-" + kind));
@@ -2708,6 +2954,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
 function clearSchoolData() {
   dormPower.clear();
   libraryPersonal.clear();
+  trajectory.clear();
   localStorage.setItem(schoolAccountsKey, JSON.stringify([...savedSchoolAccounts]));
   if (personal?.schoolLogin) {
     localStorage.removeItem("nynu-personal-week-v1");
@@ -2779,6 +3026,8 @@ async function removeSchoolAccount(index) {
   try {
     localStorage.removeItem(gradeKey(account));
     localStorage.removeItem(schoolNameKey(account));
+    trajectory.forget(account);
+    curriculum.forget(account);
     localStorage.setItem(schoolAccountsKey, JSON.stringify(next));
     savedSchoolAccounts.delete(account);
     render();
@@ -2787,13 +3036,26 @@ async function removeSchoolAccount(index) {
   } catch { notice("无法移除本机记录，请重试"); }
 }
 function act(a) {
+  if (a === "go-curriculum" && tab === "home") {
+    curriculum.reset();
+    got("curriculum");
+    if (validSchoolAccount(activeSchoolAccount) && curriculum.missing()) curriculum.refresh();
+    return;
+  }
+  if (a === "curriculum-refresh" && tab === "curriculum") { curriculum.refresh(); return; }
+  if (tab === "curriculum" && /^curriculum-term-[0-7]$/.test(a)) {
+    curriculum.pick(Number(a.at(-1))); return;
+  }
+  if (a === "go-trajectory" && tab === "home") { got("trajectory"); return; }
+  if (a === "trajectory-read" && (tab === "home" || tab === "trajectory")) { trajectory.open(); return; }
+  if (tab === "trajectory" && a.startsWith("trajectory-toggle-")) { trajectory.toggle(a.slice("trajectory-toggle-".length)); return; }
   if (a === "school-page-saved" && tab === "schoolLogin" && (schoolCredentialStatus() & 1)) { void submitSchoolPage(null,true); return; }
   if (a === "return-school-grades") { return; }
   if (a.startsWith("power-")) { dormPower.action(a); return; }
   if (a === "go-water") { got("water"); return; }
   if (a === "go-ujing") { got("ujing"); return; }
   if (a === "refresh-today-washers" && tab === "home") { void ujing.refreshToday(true); return; }
-  if (a === "refresh-today-water" && tab === "home") { water.refreshToday(); return; }
+  if (a === "refresh-today-water" && tab === "home") { water.refreshToday(true); return; }
   if (a.startsWith("ujing-")) { ujing.action(a); return; }
   if (a.startsWith("water-")) { water.action(a); return; }
   if (a.startsWith("lib-")) { library.action(a); return; }
@@ -3403,7 +3665,7 @@ queueMicrotask(refreshVisibleData);
 
 (() => {
   const LONG_PRESS = 450;
-  let timer = 0, pending = null, drag = null, startX = 0, startY = 0, suppressClickUntil = 0;
+  let timer = 0, pending = null, drag = null, startX = 0, startY = 0, startScrollY = 0, suppressClickUntil = 0;
 
   function cancelPending() {
     clearTimeout(timer);
@@ -3428,6 +3690,7 @@ queueMicrotask(refreshVisibleData);
     drag = {
       ...pending, placeholder,
       originLeft: rect.left, originTop: rect.top,
+      startIndex: [...list.querySelectorAll("[data-card]")].indexOf(card),
       transform: "translate3d(0,0,0) scale(1.02)"
     };
     card.style.transform = drag.transform;
@@ -3472,7 +3735,9 @@ queueMicrotask(refreshVisibleData);
     if (!card || event.target.closest("input, select, textarea")) return;
     cancelPending();
     startX = event.clientX; startY = event.clientY;
-    pending = {card, list: card.parentElement, pointerId: event.pointerId};
+    startScrollY = window.scrollY;
+    pending = {card, list: card.parentElement, pointerId: event.pointerId,
+      pointerType: event.pointerType || "mouse"};
     timer = setTimeout(() => {
       timer = 0;
       if (!pending) return;
@@ -3492,11 +3757,47 @@ queueMicrotask(refreshVisibleData);
     const dy = event.clientY - startY;
     drag.transform = "translate3d(" + dx + "px," + dy + "px,0) scale(1.02)";
     drag.card.style.transform = drag.transform;
-    const target = document.elementFromPoint(event.clientX, event.clientY)
-      ?.closest?.(".today-sidecards > [data-card]");
-    if (!target || target === drag.card || target.parentElement !== drag.list) return;
+    const dragged = drag.card.getBoundingClientRect();
+    const cards = [...drag.list.querySelectorAll("[data-card]")].filter(card => card !== drag.card);
+    const cx = dragged.left + dragged.width / 2;
+    const cy = dragged.top + dragged.height / 2;
+    let target = null, bestScore = -1;
+    const mouse = drag.pointerType === "mouse";
+    for (const card of cards) {
+      const rect = card.getBoundingClientRect();
+      const overlapW = Math.max(0, Math.min(dragged.right, rect.right) - Math.max(dragged.left, rect.left));
+      const overlapH = Math.max(0, Math.min(dragged.bottom, rect.bottom) - Math.max(dragged.top, rect.top));
+      const overlap = overlapW * overlapH;
+      const area = Math.min(dragged.width * dragged.height, rect.width * rect.height);
+      const centerInside = cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom;
+      const pointerInside = event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom;
+      if (mouse) {
+        if (!pointerInside && overlap <= 0) continue;
+      } else if (!centerInside && overlap < area * 0.55) continue;
+      const score = mouse
+        ? (pointerInside ? area * 3 : 0) + overlap
+        : (centerInside ? area * 2 : 0) + overlap;
+      if (score > bestScore) { bestScore = score; target = card; }
+    }
+    if (!target) {
+      target = cards.find(card => {
+        const rect = card.getBoundingClientRect();
+        return event.clientX >= rect.left && event.clientX <= rect.right &&
+          event.clientY >= rect.top && event.clientY <= rect.bottom;
+      });
+    }
+    if (!target) return;
     const rect = target.getBoundingClientRect();
-    const after = event.clientY > rect.top + rect.height / 2;
+    const targetCx = rect.left + rect.width / 2;
+    const targetCy = rect.top + rect.height / 2;
+    const centerDx = cx - targetCx;
+    const centerDy = cy - targetCy;
+    const nearCenter = Math.abs(centerDx) < 10 && Math.abs(centerDy) < 10;
+    const targetIndex = cards.indexOf(target);
+    const after = nearCenter
+      ? drag.startIndex < targetIndex
+      : (Math.abs(centerDx) > Math.abs(centerDy) ? centerDx > 0 : centerDy > 0);
     if ((!after && drag.placeholder.nextSibling === target) ||
         (after && target.nextSibling === drag.placeholder)) return;
     drag.list.insertBefore(drag.placeholder, after ? target.nextSibling : target);
@@ -3504,7 +3805,14 @@ queueMicrotask(refreshVisibleData);
 
   document.addEventListener("pointerup", finishDrag);
   document.addEventListener("pointercancel", finishDrag);
-  document.addEventListener("scroll", () => { if (!drag) cancelPending(); }, true);
+  document.addEventListener("touchmove", event => {
+    if (!drag) return;
+    if (event.cancelable) event.preventDefault();
+    event.stopPropagation();
+  }, {passive: false});
+  document.addEventListener("scroll", () => {
+    if (!drag && Math.abs(window.scrollY - startScrollY) > 6) cancelPending();
+  }, true);
   document.addEventListener("click", event => {
     if (Date.now() >= suppressClickUntil) return;
     event.preventDefault();

@@ -26,6 +26,16 @@ const ujing = (() => {
   let sentPhone = "";
   let resendAt = 0;
   let message = "";
+  let serviceClosed = false;
+  function closedHours() {
+    const fields = new Intl.DateTimeFormat("en-GB", {
+      timeZone:"Asia/Shanghai", hour:"2-digit", minute:"2-digit", hourCycle:"h23"
+    }).formatToParts(new Date());
+    const part = name => Number(fields.find(entry => entry.type === name)?.value || 0);
+    const minutes = part("hour") * 60 + part("minute");
+    return minutes >= 22 * 60 + 30 || minutes < 6 * 60;
+  }
+  const isStopped = () => serviceClosed || closedHours();
   let busy = false;
   let device = null;
   let programs = [];
@@ -112,12 +122,23 @@ const ujing = (() => {
     pendingBle = null;
   }
 
+  function stoppedError(value) {
+    return /2005|已停用|22:30/.test(String(value || ""));
+  }
+
+  function stoppedContent() {
+    return '<div class="ujing-closed" role="status"><div class="ujing-closed-mark">停</div>' +
+      '<h2>洗衣机已停用</h2><p>每日 22:30–次日 06:00 停止服务，请 06:00 后再使用。</p></div>';
+  }
+
   window.ujingResult = (id, data, error) => {
     clearTimeout(initTimer);
+    if (error && stoppedError(error)) serviceClosed = true;
     const preview = previewRequests.get(id);
     if (preview) {
       previewRequests.delete(id);
       clearTimeout(preview.timer);
+      if (!error) serviceClosed = false;
       preview.resolve({data, error});
       return;
     }
@@ -138,6 +159,7 @@ const ujing = (() => {
         message = pendingDeviceMessage(request.op, error);
       }
     } else {
+      serviceClosed = false;
       request.done(data || {});
     }
     display();
@@ -160,6 +182,7 @@ const ujing = (() => {
     pendingBle = null;
     bleBusy = false;
     if (error) {
+      if (stoppedError(error)) serviceClosed = true;
       message = error;
       display();
       return;
@@ -257,6 +280,9 @@ const ujing = (() => {
   }
 
   function washerStatusMarkup(status, count) {
+    if (isStopped()) {
+      return '<span class="ujing-status stopped"><span class="ujing-status-mark" aria-hidden="true"></span>已停用</span>';
+    }
     const tone = status === "空闲" ? "free" : status === "占用" ? "busy" : "";
     if (!tone) return esc(status);
     return '<span class="ujing-status ' + tone + '"><span class="ujing-status-mark" aria-hidden="true"></span>' +
@@ -346,6 +372,12 @@ const ujing = (() => {
 
   async function refreshToday(force = false) {
     const favorites = favoriteItems();
+    if (isStopped()) {
+      previewStatuses.clear();
+      previewLoading = false;
+      if (tab === "home" || stage === "favorites") render();
+      return;
+    }
     if (!favorites.length || !accepted() || typeof window.CampusAccount?.ujingCall !== "function" || previewLoading) return;
     const key = favorites.map(item => item.key).join(",");
     if (!force && key === previewKey && Date.now() - previewAttempt < 120000) return;
@@ -361,6 +393,7 @@ const ujing = (() => {
       const result = data?.result;
       let markup = "状态待确认";
       if (data?.loggedIn === false) markup = "请先登录";
+      else if (error) markup = stoppedError(error) ? "已停用" : "查询失败";
       else if (!error) {
         const models = availabilityModels(result);
         if (models.length && models.every(({free, total}) => free !== null && total !== null && free <= total)) {
@@ -369,7 +402,7 @@ const ujing = (() => {
           markup = washerStatusMarkup(washerStatusFromReply(item.washer, result));
         }
       }
-      previewStatuses.set(item.key, markup);
+      previewStatuses.set(item.key, isStopped() ? "已停用" : markup);
     }));
     if (session !== previewSession) return;
     previewLoading = false;
@@ -403,14 +436,15 @@ const ujing = (() => {
     const refreshable = Boolean(allFavorites.length && accepted() && typeof window.CampusAccount?.ujingCall === "function");
     const list = favorites.length ? '<div class="today-summary today-washer-list">' + favorites.map(item => {
       const isRunning = running && item.key === activeKey;
-      const status = isRunning
+      const status = isStopped() ? "已停用" : isRunning
         ? '<span class="today-washer-time"><span>洗衣中</span><b id="ujing-home-remaining">' +
           homeRemainingText() + '</b></span>'
         : previewStatuses.get(item.key) || (previewLoading ? "查询中…" : accepted() ? "待查询" : "请先登录");
       return '<div><strong title="' + esc(item.label) + '">' + esc(item.label) + '</strong><small>' +
         status + '</small></div>';
     }).join("") + '</div>' : '<p class="today-mini-empty">暂无收藏设备</p>';
-    return {content: list, refreshable, loading: previewLoading};
+    const windowNote = isStopped() ? '<p class="today-washer-window">22:30–06:00 不可用</p>' : "";
+    return {content: list + windowNote, refreshable, loading: previewLoading};
   }
 
   function favoriteWasherForStore(store) {
@@ -574,9 +608,11 @@ const ujing = (() => {
       '</section>' +
       '<p class="foot ujing-query-note" role="status">' + esc(message) + '</p>' +
       '<div id="ujing-nearby-results">' +
-      (hasQuery && !busy ? '<div class="ujing-result-tools">' +
+      (hasQuery ? '<div class="ujing-result-tools">' +
         (nearbyUpdated ? '<span class="foot">更新于 ' + timeText(nearbyUpdated) + '</span>' : '') +
-        floorFilter + btn(nearbyUpdated ? "刷新" : "重试", "ujing-building-refresh", "tinybtn ghost") + '</div>' : '') +
+        (busy ? "" : floorFilter) + refreshButton("刷新洗衣机状态", "ujing-building-refresh", {
+          loading:busy, text:nearbyUpdated || busy ? "刷新" : "重试", style:"tinybtn ghost"
+        }) + '</div>' : '') +
       nearbyRows() + '</div>';
   }
 
@@ -598,7 +634,7 @@ const ujing = (() => {
       [location.building, location.floor !== "unknown" ? location.floor + "楼" : "", location.point].filter(Boolean).join(" · ");
     const singleStatus = activeStore.washer ? nearbyWasherStatus.get(activeStore.washer.id) || washerStatus(null) :
       washerStatus(activeStore.free);
-    const status = single ? '<h2>' + washerStatusMarkup(singleStatus) + '</h2>' +
+    const status = isStopped() ? stoppedContent() : single ? '<h2>' + washerStatusMarkup(singleStatus) + '</h2>' +
       (singleStatus === "占用" ? '<p class="foot">U净未提供剩余时间</p>' : '') :
       rows ? '<div class="ujing-programs">' + rows + '</div>' :
       activeStore.total > 0 ? '<p class="foot">' + availabilityMarkup(activeStore.free, activeStore.total) + '</p>' : '';
@@ -606,8 +642,8 @@ const ujing = (() => {
       '<section class="card">' + status +
       (storeUpdated ? '<p class="foot">上次刷新 ' + timeText(storeUpdated) + '</p>' : '') +
       '<p class="foot" role="status">' + esc(message) + '</p>' +
-      (busy ? '' : '<div class="water-actions">' + btn("刷新状态", "ujing-store-refresh") +
-        btn(bookmarked ? "取消收藏" : "收藏", "ujing-save-store", "tinybtn ghost") + '</div>') + '</section>';
+      '<div class="water-actions">' + refreshButton("刷新设备状态", "ujing-store-refresh", {loading:busy, text:"刷新状态"}) +
+      (busy ? "" : btn(bookmarked ? "取消收藏" : "收藏", "ujing-save-store", "tinybtn ghost")) + '</div></section>';
   }
 
   function queryBuilding() {
@@ -767,7 +803,7 @@ const ujing = (() => {
         '<button type="button" class="tinybtn" aria-pressed="' + (temperature === i + 1) +
         '" data-act="ujing-temp-' + (i + 1) + '">' + label + (temperature === i + 1 ? " ✓" : "") + '</button>'
       ).join("") + '</div>' : '';
-    const list = rows && !device.orderId ? '<section class="card"><h2>档位</h2><div class="ujing-programs">' + rows + '</div>' +
+    const list = isStopped() ? "" : rows && !device.orderId ? '<section class="card"><h2>档位</h2><div class="ujing-programs">' + rows + '</div>' +
       warmTipsMarkup(warmTip) +
       (checkoutEnabled ? temperatures : '') + (checkoutEnabled && picked >= 0 && !busy && !createPending && !device.requiresSupplies
         ? '<div class="water-actions">' + btn("核对并下单", "ujing-review-order") + '</div>' : '') + '</section>' : "";
@@ -780,15 +816,16 @@ const ujing = (() => {
     return (busy ? '' : device.orderId ? btn("‹ 返回今天", "go-home", "tinybtn academic-back")
       : btn(back[device.scanOrigin] || "‹ 重新扫码", "ujing-reset", "tinybtn academic-back")) +
       title(esc(place || name), place ? esc(name) : "") +
-      '<section class="card">' + (!device.orderId && !busy ? '<h2>' + washerStatusMarkup(status) + '</h2>' : '') +
+      '<section class="card">' + (!device.orderId && !busy ? (isStopped() ? stoppedContent() :
+        '<h2>' + washerStatusMarkup(status) + '</h2>') : '') +
       (moduleName ? '<p class="foot">通信模块 · ' + esc(moduleName) + '</p>' : '') +
       '<div class="water-actions">' + (currentWasherLocation() ?
         btn("查同楼层洗衣机", "ujing-current-floor", "tinybtn ghost") : '') +
       (device.qrCode && device.deviceId ? btn(savedWashers.some(washer => washer.id === device.deviceId) ? "取消收藏机器" : "收藏机器",
         "ujing-save-washer", "tinybtn ghost") : '') + '</div></section>' +
       (device.orderId ? orderCard() : "") + list +
-      (showReason && message ? '<p class="foot" role="status">' + esc(message) + '</p>' : '') +
-      (busy ? '' : device.orderId
+      (!isStopped() && showReason && message ? '<p class="foot" role="status">' + esc(message) + '</p>' : '') +
+      (busy || isStopped() ? '' : device.orderId
         ? '<div class="water-actions">' +
           (checkoutEnabled && (payDeadline || [10, 17].includes(Number(order?.status))) ? btn("查询付款结果", "ujing-pay-status") : '') +
           btn("刷新订单状态", "ujing-order-detail", "tinybtn ghost") +
@@ -1025,6 +1062,7 @@ const ujing = (() => {
   }
 
   function scannedWasherStatus(result, existingOrder) {
+    if (isStopped()) return "已停用";
     const reason = typeof result.reason === "string" ? result.reason : "";
     if (/不在使用时间/.test(reason)) return "暂停开放";
     const occupied = /(?:设备|机器|洗衣机)(?:正在)?(?:使用中|运行中)|^洗衣中$/.test(reason);

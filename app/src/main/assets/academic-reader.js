@@ -63,29 +63,127 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     }
     return {exams: [...exams.values()], matches: matchesByCourse, pending: [...pending]};
   }
-  async function readPlan(currentTerm) {
-    const page = await openMenu("培养方案", "/student/pyfa.llkc.html");
-    const table = await waitFor(() => frames(page).map(w => w.document.querySelector("table#keywords"))
-      .find(t => t?.rows.length > 1 && t.ownerDocument.readyState === "complete"),
-      "培养方案未返回理论课程");
-    if (!page.document.querySelector("#rzx:checked")) throw new Error("培养方案未选中主修");
-    const keys = columns(table.rows[0], {term:"学年学期", course:"课程", credits:"学分", method:"考核方式"});
+  async function curriculumTable(page, allowEmpty = false) {
+    return waitFor(() => frames(page).map(w => w.document.querySelector("table#keywords"))
+      .find(t => t && t.rows.length >= (allowEmpty ? 1 : 2) && t.ownerDocument.readyState === "complete"),
+      "培养方案未返回课程");
+  }
+  function curriculumRows(table, practice = false) {
+    const keys = columns(table.rows[0], {term:"学年学期", course:practice ? "环节" : "课程", credits:"学分", method:"考核方式"});
     if (!keys) throw new Error("培养方案表头有变化");
     const header = [...table.rows[0].cells].map(cell => clean(text(cell)));
-    const categoryColumn = header.indexOf("课程类别"), hoursColumn = header.indexOf("总学时");
+    const categoryColumn = header.indexOf(practice ? "环节类别" : "课程类别"), hoursColumn = header.indexOf("总学时");
     let term = "";
-    const plan = [];
-    for (const row of [...table.rows].slice(1)) {
+    return [...table.rows].slice(1).flatMap(row => {
+      if (!/^tr\d+$/.test(row.id) && row.cells.length < 4) return [];
       const value = key => text(row.cells[keys[key]]);
       if (value("term")) term = termKey(value("term"));
       if (!term || !value("course")) throw new Error("培养方案课程或学期缺失");
-      if (term === currentTerm) {
-        plan.push({...course(value("course")), credits: value("credits"), method: clean(value("method")),
-          category: text(row.cells[categoryColumn]), hours: text(row.cells[hoursColumn])});
-      }
-    }
+      return [{term, ...course(value("course")), credits:value("credits"), method:clean(value("method")),
+        category:text(row.cells[categoryColumn]), hours:text(row.cells[hoursColumn])}];
+    });
+  }
+  async function readPlan(currentTerm) {
+    const page = await openMenu("培养方案", "/student/pyfa.llkc.html");
+    const table = await curriculumTable(page);
+    if (!page.document.querySelector("#rzx:checked")) throw new Error("培养方案未选中主修");
+    const plan = curriculumRows(table).filter(item => item.term === currentTerm).map(({term, ...item}) => item);
     if (!plan.length) throw new Error("培养方案未返回本学期课程");
     return plan;
+  }
+  async function curriculumTab(label, path) {
+    const tab = await waitFor(() => frames(window).flatMap(w => [...w.document.querySelectorAll("#serviceTab a")])
+      .find(item => text(item) === label), "教务平台未显示「" + label + "」");
+    const previous = frames(window).find(w => w.location.pathname.endsWith(path))?.document;
+    tab.click();
+    return waitFor(() => frames(window).find(w => w.location.pathname.endsWith(path) &&
+      w.document !== previous && w.document.readyState === "complete"), "培养方案页面未加载");
+  }
+  async function selectCurriculum(page, year, own) {
+    const doc = page.document;
+    const input = await waitFor(() => doc.querySelector("#rzx:checked") && doc.querySelector("#nj_"),
+      "培养方案筛选项未加载");
+    const original = +(input.value || input.textContent);
+    if (!Number.isSafeInteger(original) || year >= original || original - year > 6) throw new Error("无法切换到大四年级");
+    const down = doc.querySelector("#btnsmartdown");
+    if (down) {
+      for (let n = original; n > year; n--) down.click();
+    } else {
+      input.value = String(year);
+      input.dispatchEvent(new page.Event("input", {bubbles:true}));
+      input.dispatchEvent(new page.Event("change", {bubbles:true}));
+    }
+    if (+(input.value || input.textContent) !== year) throw new Error("教务年级切换未生效");
+    const set = async (selector, expected) => {
+      const {control, option} = await waitFor(() => {
+        const control = doc.querySelector(selector);
+        const options = [...control?.options || []];
+        const code = text(expected).match(/^\[([^\]]+)\]/)?.[1];
+        const matching = options.filter(item => code
+          ? text(item).match(/^\[([^\]]+)\]/)?.[1] === code
+          : clean(text(item)) === clean(text(expected)));
+        return matching.length === 1 && {control, option:matching[0]};
+      }, "该年级未提供对应" + (selector === "#sel_yxb" ? "学院" : selector === "#sel_zy" ? "专业" : "方向") + "的培养方案", 4000);
+      control.value = option.value;
+      control.dispatchEvent(new page.Event("change", {bubbles:true}));
+    };
+    await set("#sel_yxb", own.department);
+    await set("#sel_zy", own.majorOption);
+    if (own.direction) await set("#sel_zyfx", own.direction);
+    return queryCurriculum(page);
+  }
+  async function queryCurriculum(page) {
+    const doc = page.document;
+    const before = doc.querySelector("#frmReport")?.contentDocument;
+    const button = doc.querySelector("#btnQry");
+    if (!before || !button) throw new Error("教务检索按钮不可用");
+    button.click();
+    const result = await waitFor(() => {
+      const loaded = doc.querySelector("#frmReport")?.contentDocument;
+      return loaded && loaded !== before && loaded.readyState === "complete" && loaded.querySelector("#keywords");
+    }, "检索未返回培养方案，请稍后重试", 12000);
+    return result;
+  }
+  async function readCurriculum() {
+    const current = termKey(document.body.innerText);
+    const theory = await openMenu("培养方案", "/student/pyfa.llkc.html");
+    await curriculumTable(theory);
+    const field = key => theory.document.querySelector(key);
+    await waitFor(() => field("#rzx:checked") && field("#sel_zy")?.value,
+      "培养方案未加载本人的主修专业");
+    const own = {
+      year: +(field("#nj_")?.value || field("#nj_")?.textContent),
+      department: field("#sel_yxb")?.selectedOptions[0],
+      majorOption: field("#sel_zy")?.selectedOptions[0],
+      major: text(field("#sel_zy")?.selectedOptions[0]).replace(/^\[[^\]]+\]\s*/, ""),
+      direction: field("#sel_zyfx")?.value ? field("#sel_zyfx").selectedOptions[0] : null,
+    };
+    if (!Number.isInteger(own.year) || own.year < 2000 || own.year > 2100 || !own.department || !own.majorOption || !own.major)
+      throw new Error("教务平台未确认当前年级和专业");
+    const courses = curriculumRows(await queryCurriculum(theory));
+    if (!courses.length || !courses.some(row => +row.term.slice(0, 4) === own.year)) throw new Error("未读取到本人的培养方案");
+    let practiceIssue = "";
+    try {
+      const practice = await curriculumTab("实践环节", "/student/pyfa.sjhj.html");
+      await curriculumTable(practice, true);
+      const practiceTable = await queryCurriculum(practice);
+      courses.push(...curriculumRows(practiceTable, true));
+    } catch (error) { practiceIssue = error.message; }
+    const seniorYear = +current.slice(0, 4) - 3;
+    let senior = [], reference = [], seniorIssue = "";
+    if (seniorYear === own.year) {
+      senior = courses.filter(row => +row.term.slice(0, 4) === seniorYear + 3);
+    } else if (seniorYear >= 2000 && seniorYear < own.year) {
+      try {
+        const page = await curriculumTab("理论课程", "/student/pyfa.llkc.html");
+        const all = curriculumRows(await selectCurriculum(page, seniorYear, own));
+        if (!all.some(row => +row.term.slice(0, 4) === seniorYear)) throw new Error("返回的培养方案年级无法确认");
+        reference = all;
+        senior = reference.filter(row => +row.term.slice(0, 4) === seniorYear + 3);
+        if (!senior.length) throw new Error("该年级未返回大四课程");
+      } catch (error) { seniorIssue = error.message; }
+    } else seniorIssue = "暂无法确认同专业大四年级";
+    return {curriculum:{year:own.year, major:own.major, courses, practiceIssue, seniorYear, senior, reference, seniorIssue}};
   }
   function parseReport(doc, account) {
     const body = doc.body.innerText;
@@ -165,6 +263,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const identity = {schoolAccount: account,
       schoolName: /^[\p{L}\p{M}][\p{L}\p{M} .·•’'-]{0,59}$/u.test(schoolName) ? schoolName : ""};
     if (kind === "identity") return identity;
+    if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum()};
     if (kind === "grades") {
       const currentTerm = termKey(document.body.innerText);
       const report = await readGrades(account);
