@@ -185,7 +185,8 @@ final class CampusNetwork {
                 }
                 downloadAndCheck(update);
                 host.runOnUiThread(() -> {
-                    Uri content = Uri.parse("content://" + host.getPackageName() + ".updates/verified.apk");
+                    Uri content = Uri.parse("content://" + host.getPackageName() + ".updates/verified-"
+                            + update.optInt("versionCode", 0) + ".apk");
                     try {
                         host.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(content, "application/vnd.android.package-archive")
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
@@ -234,7 +235,11 @@ final class CampusNetwork {
             if (archive == null || !host.getPackageName().equals(archive.packageName)
                     || versionCode(archive) != update.getInt("versionCode") || trusted == null || trusted.length == 0
                     || !Arrays.equals(trusted, signers(archive))) throw new IllegalStateException();
-            java.nio.file.Files.move(temporary.toPath(), new File(directory, "verified.apk").toPath(),
+            File verified = new File(directory, "verified-" + update.getInt("versionCode") + ".apk");
+            for (File old : directory.listFiles((dir, name) -> name.startsWith("verified"))) {
+                if (!old.equals(verified)) old.delete();
+            }
+            java.nio.file.Files.move(temporary.toPath(), verified.toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         } finally {
             connection.disconnect();

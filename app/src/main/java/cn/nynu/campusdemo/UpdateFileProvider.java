@@ -14,8 +14,12 @@ public final class UpdateFileProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     private File file(Uri uri) {
-        if ("/verified.apk".equals(uri.getPath())) return new File(getContext().getCacheDir(), "update/verified.apk");
-        if ("/shot.jpg".equals(uri.getPath())) return new File(getContext().getCacheDir(), "shot.jpg");
+        String path = uri.getPath();
+        if (path != null && path.matches("/verified-[0-9]{1,12}\\.apk")) {
+            return new File(getContext().getCacheDir(), "update" + path);
+        }
+        if ("/verified.apk".equals(path)) return new File(getContext().getCacheDir(), "update/verified.apk");
+        if ("/shot.jpg".equals(path)) return new File(getContext().getCacheDir(), "shot.jpg");
         throw new IllegalArgumentException();
     }
 
