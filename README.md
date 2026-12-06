@@ -20,7 +20,7 @@
 
 各版本更新说明见 [GitHub Releases](https://github.com/dfkevin6688/NYNU-Campus/releases)。
 
-当前版本：**0.4.2**（Android 版本号 `versionCode 42`）。
+当前版本：**0.5**（Android 版本号 `versionCode 44`）。
 
 ## 咪咪档案
 
@@ -33,7 +33,7 @@
 - 照片可点赞，相册按点赞量从高到低排列。
 - 新增照片会在卡片上显示「新增 N 张」，详情里跨页标「新」。
 - 猫名旁的星标可关注，列表有「关注」筛选；关注和已读记录保存在本机。
-- 上传照片可选择拍摄区域，经公审后公开。
+- 上传照片可选择拍摄区域，本机压缩到约 500KB 上限后提交，经公审后公开。
 - 管理员可删除照片、框选预览图；设备管理在后台完成。
 - 设备码由本机 Android ID 和安装包派生；正式版覆盖更新保持一致，卸载重装、清除数据、换签名或系统 Android ID 变化时可能重新生成。
 
@@ -74,7 +74,7 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-当前版本：**0.4.2**（Android 版本号 `versionCode 42`）。上一个公开版本是 **0.4.1**（`versionCode 41`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
+当前版本：**0.5**（Android 版本号 `versionCode 44`）。上一个公开版本是 **0.4.2**（`versionCode 42`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
 
 覆盖安装需要与 0.1 相同包名、相同正式签名和更高的版本号；不要用卸载作为默认升级操作，否则可能丢失本机数据。
 

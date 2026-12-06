@@ -61,6 +61,7 @@ install -d -m 755 -o nynu -g nynu \
   "$DATA/cats/thumb" "$DATA/cats/browse" "$DATA/cats/view" "$DATA/cats/covers"
 
 install -m 644 "$SCRIPT_DIR/campus_service.py" "$APP/campus_service.py"
+install -m 644 "$SCRIPT_DIR/migrate.py" "$APP/migrate.py"
 install -m 644 "$SCRIPT_DIR/wsgi.py" "$APP/wsgi.py"
 install -m 644 "$SCRIPT_DIR/gunicorn.conf.py" "$APP/gunicorn.conf.py"
 install -m 644 "$SCRIPT_DIR/promote_device.py" "$APP/promote_device.py"
@@ -102,6 +103,11 @@ sed -e "s/__DOMAIN__/$DOMAIN/g" -e "s/__PORT__/$PORT/g" \
 nginx -t
 chown -R nynu:nynu "$DATA"
 chmod 755 "$DATA" "$DATA/cats" "$DATA/cats/view" "$DATA/cats/browse" "$DATA/cats/covers"
+# systemd-run reads the deployment environment without sourcing it as shell code.
+systemd-run --wait --pipe --collect --property=User=nynu --property=EnvironmentFile="$CONF" \
+  "$APP/venv313/bin/python" "$APP/migrate.py"
+systemd-run --wait --pipe --collect --property=User=nynu --property=EnvironmentFile="$CONF" \
+  "$APP/venv313/bin/python" "$APP/warm_caches.py" --browse
 systemctl daemon-reload
 systemctl enable --now nginx
 systemctl enable --now nynu-campus

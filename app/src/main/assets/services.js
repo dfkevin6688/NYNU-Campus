@@ -18,7 +18,10 @@ window.serviceResult = (id, data, error) => {
   const request = requests.get(id);
   if (!request) return;
   requests.delete(id);
-  if (error) request.reject(new Error(error));
+  if (error === "upgrade_required") {
+    requireAppUpdate();
+    request.reject(new Error("请先更新南师一览"));
+  } else if (error) request.reject(new Error(error));
   else request.resolve(data);
 };
 window.campusServiceCall = callService;
@@ -206,7 +209,17 @@ async function submitFeedback(method) {
 const suggestionTypes = [
   ["feature", "新增功能"], ["improvement", "改进建议"], ["issue", "问题反馈"]
 ];
+let suggestionToken = "";
+function feedbackDeviceToken() {
+  if (!suggestionToken) {
+    const key = "nynu-suggestion-device";
+    suggestionToken = localStorage.getItem(key) || randomId();
+    localStorage.setItem(key, suggestionToken);
+  }
+  return suggestionToken;
+}
 let suggestionDraft = null;
+let suggestionSent = null;
 let suggestionSending = false;
 function showAppSuggestion() {
   const configured = serviceConfigured();
@@ -267,11 +280,13 @@ async function sendAppSuggestion() {
   suggestionSending = true;
   showAppSuggestion();
   try {
-    const response = await callService("suggestion", suggestionDraft);
+    const response = await callService("suggestion", {...suggestionDraft, token: feedbackDeviceToken()});
     if (response?.accepted !== true) throw new Error("服务器未确认收到反馈");
+    suggestionSent = suggestionDraft.id;
     suggestionDraft = null;
     if ($("dialog").open && $("sheet").querySelector(".app-suggestion")) {
-      openSheet("进度反馈", "已发送给作者。");
+      openSheet("进度反馈", "已发送给作者。",
+        btn("取消本次反馈", "cancel-suggestion", "tinybtn consent-cancel"));
     }
   } catch {
     if ($("dialog").open && $("sheet").querySelector(".app-suggestion")) {
@@ -284,6 +299,22 @@ async function sendAppSuggestion() {
   }
 }
 
+async function cancelAppSuggestion() {
+  if (!suggestionSent) return;
+  const id = suggestionSent;
+  try {
+    const response = await callService("suggestionCancel", {id, token: feedbackDeviceToken()});
+    if (response?.accepted !== true) throw new Error("服务器未确认取消");
+    suggestionSent = null;
+    if ($("dialog").open) openSheet("进度反馈", "已取消本次反馈。");
+  } catch {
+    if ($("dialog").open) {
+      openSheet("进度反馈", "取消失败，请稍后重试。",
+        btn("重试取消", "cancel-suggestion", "tinybtn consent-cancel"));
+    }
+  }
+}
+
 async function checkForUpdate() {
   if (!serviceConfigured()) {
     openSheet("检查更新", "当前版本 " + esc(versionLabel()) + "。此安装包尚未配置更新服务。");
@@ -292,6 +323,7 @@ async function checkForUpdate() {
   openSheet("检查更新", "正在查询版本…");
   try {
     const update = await callService("update");
+    if (update.required) { showRequiredUpdate(update); return; }
     if (!$("dialog").open) return;
     if (update.published === false) {
       openSheet("检查更新", "当前版本 " + esc(update.currentVersion) + "。暂未发布可下载的更新。");
@@ -315,3 +347,57 @@ async function downloadUpdate() {
   }
 }
 
+
+let updateCheck;
+let lastUpdateCheck = 0;
+
+function showRequiredUpdate(update, message) {
+  const dialog = document.getElementById("required-update");
+  dialog.querySelector(".update-notes").textContent = update?.notes || "";
+  const status = dialog.querySelector("[role=status]");
+  status.textContent = message || (update ? "请更新至 " + update.versionName + " 后继续使用。" : "正在查询可用的更新…");
+  const action = dialog.querySelector("button");
+  action.textContent = update ? "立即更新" : "重新检查";
+  action.disabled = !update && !message;
+  action.onclick = async () => {
+    if (!update) { requireAppUpdate(); return; }
+    action.disabled = true;
+    status.textContent = "正在下载并核对安装包…";
+    try {
+      await callService("install");
+      status.textContent = "请在安卓系统安装界面确认。";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      action.disabled = false;
+    }
+  };
+  if (!dialog.open) dialog.showModal();
+}
+
+function checkUpdateOnLaunch() {
+  if (!serviceConfigured()) return Promise.resolve(null);
+  if (!updateCheck) {
+    lastUpdateCheck = Date.now();
+    updateCheck = callService("update").then(update => {
+      if (update.required) showRequiredUpdate(update);
+      else document.getElementById("required-update").close();
+      return update;
+    }).finally(() => { updateCheck = null; });
+  }
+  return updateCheck;
+}
+
+function requireAppUpdate() {
+  showRequiredUpdate();
+  checkUpdateOnLaunch().catch(() => showRequiredUpdate(null, "暂时无法检查更新，请检查网络后重试。"));
+}
+
+document.getElementById("required-update").addEventListener("cancel", event => event.preventDefault());
+function checkUpdateWhenVisible() {
+  if (!document.hidden && Date.now() - lastUpdateCheck >= 60000) {
+    checkUpdateOnLaunch().catch(() => {});
+  }
+}
+document.addEventListener("visibilitychange", checkUpdateWhenVisible);
+checkUpdateWhenVisible();

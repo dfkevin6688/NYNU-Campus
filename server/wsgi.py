@@ -5,15 +5,19 @@ feeds a WSGI request into that handler, captures the HTTP response, and hands
 it back to Gunicorn.  It avoids a risky rewrite of every API route while still
 moving production to a multi-process/threaded server.
 """
-import io
 import json
 import os
 import sys
 import traceback
+from time import perf_counter
 from email.message import Message
 from urllib.parse import unquote
 
 from campus_service import Handler
+from migrate import require_schema
+
+
+require_schema()
 
 
 class _Capture:
@@ -50,9 +54,6 @@ def _dispatch(environ):
     path = unquote(environ.get("PATH_INFO") or "/")
     query = environ.get("QUERY_STRING") or ""
     target = path + (("?" + query) if query else "")
-    length = int(environ.get("CONTENT_LENGTH") or 0)
-    body = environ.get("wsgi.input").read(length) if length > 0 else b""
-
     capture = _Capture()
     handler = Handler.__new__(Handler)
     handler.request_version = "HTTP/1.1"
@@ -61,7 +62,7 @@ def _dispatch(environ):
     handler.path = target
     handler.requestline = "%s %s HTTP/1.1" % (method, target)
     handler.headers = _headers(environ)
-    handler.rfile = io.BytesIO(body)
+    handler.rfile = environ["wsgi.input"]
     handler.wfile = capture
     handler.client_address = (str(environ.get("REMOTE_ADDR") or "127.0.0.1"), 0)
     handler.close_connection = True
@@ -101,9 +102,21 @@ def _parse_response(raw, start_response):
 
 
 def app(environ, start_response):
+    started = perf_counter()
+    route = environ.get("PATH_INFO", "")
+    observed = route in ("/v1/cats/updates", "/v1/cats/gallery")
+
+    def record_response(status, headers):
+        code = status.split(" ", 1)[0]
+        if observed or (route.startswith("/v1/") and code in ("426", "429", "503")):
+            label = route if observed else "api"
+            print("route=%s status=%s duration_ms=%.1f" %
+                  (label, code, (perf_counter() - started) * 1000), flush=True)
+        start_response(status, headers)
+
     try:
-        return _parse_response(_dispatch(environ), start_response)
+        return _parse_response(_dispatch(environ), record_response)
     except Exception:
         traceback.print_exc(file=sys.stderr)
-        start_response("500 Internal Server Error", [("Content-Type", "application/json; charset=utf-8")])
+        record_response("500 Internal Server Error", [("Content-Type", "application/json; charset=utf-8")])
         return [json.dumps({"error": "internal error"}).encode("utf-8")]

@@ -22,6 +22,8 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
 final class CampusNetwork {
+    private static final class UpgradeRequired extends Exception {}
+
     private static final int MAX_JSON = 8 * 1024 * 1024;
     private static final int MAX_APK = 64 * 1024 * 1024;
     private final MainActivity host;
@@ -82,11 +84,14 @@ final class CampusNetwork {
                     case "stats": path = "/v1/stats"; post = true; break;
                     case "feedback": path = "/v1/feedback"; post = true; break;
                     case "suggestion": path = "/v1/suggestions"; post = true; break;
+                    case "suggestionCancel": path = "/v1/suggestions/cancel"; post = true; break;
                     case "device": path = "/v1/device"; post = true; break;
                     case "catUpload": path = "/v1/cats/photos"; post = true; break;
                     case "catGallery": path = "/v1/cats/gallery"; post = true; break;
                     case "catCatalog": path = "/v1/cats/catalog"; post = true; break;
                     case "catUpdates": path = "/v1/cats/updates"; post = true; break;
+                    case "catRanking": path = "/v1/cats/ranking"; post = true; break;
+                    case "catVote": path = "/v1/cats/vote"; post = true; break;
                     case "catPhoto": path = "/v1/cats/photo"; post = true; break;
                     case "catPreview": path = "/v1/cats/preview"; post = true; break;
                     case "catDelete": path = "/v1/cats/photo/delete"; post = true; break;
@@ -94,6 +99,7 @@ final class CampusNetwork {
                     case "catCover": path = "/v1/admin/cover"; post = true; break;
                     case "catNote": path = "/v1/cats/note"; post = true; break;
                     case "catAppeal": path = "/v1/appeals"; post = true; break;
+                    case "catAppealCancel": path = "/v1/appeals/cancel"; post = true; break;
                     case "reviewNext": path = "/v1/review/next"; post = true; break;
                     case "reviewVote": path = "/v1/review/vote"; post = true; break;
                     case "rules":
@@ -110,8 +116,12 @@ final class CampusNetwork {
                             : new JSONObject(latest.toString()).put("available",
                                     latest.getInt("versionCode") > versionCode(installed(0)));
                     data.put("currentVersion", version());
+                    data.put("required", latest != null
+                            && latest.getInt("minVersionCode") > versionCode(installed(0)));
                 }
                 host.networkResult(id, data, "");
+            } catch (UpgradeRequired ex) {
+                host.networkResult(id, null, "upgrade_required");
             } catch (Exception ex) {
                 host.networkResult(id, null, "服务暂不可用，请稍后重试");
             }
@@ -125,6 +135,7 @@ final class CampusNetwork {
         connection.setReadTimeout(20000);
         connection.setInstanceFollowRedirects(false);
         connection.setUseCaches(false);
+        connection.setRequestProperty("X-NYNU-Version", Integer.toString(versionCode(installed(0))));
         return connection;
     }
 
@@ -145,6 +156,7 @@ final class CampusNetwork {
             }
             int status = connection.getResponseCode();
             if (status == 404 && "/v1/update".equals(path)) return new JSONObject().put("published", false);
+            if (status == 426) throw new UpgradeRequired();
             if (status / 100 != 2) throw new IllegalStateException();
             try (InputStream in = connection.getInputStream(); ByteArrayOutputStream result = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[4096];
@@ -164,15 +176,16 @@ final class CampusNetwork {
 
     private JSONObject validate(JSONObject update) throws Exception {
         int code = update.getInt("versionCode");
+        int minimum = update.optInt("minVersionCode", 0);
         String version = update.getString("versionName");
         String notes = update.getString("notes");
         String file = update.getString("apk");
         String sha = update.getString("sha256");
-        if (code < 1 || !version.matches("[A-Za-z0-9.\\-]{1,40}") || notes.length() > 4000
+        if (code < 1 || minimum < 0 || minimum > code || !version.matches("[A-Za-z0-9.\\-]{1,40}") || notes.length() > 4000
                 || !sha.matches("[a-fA-F0-9]{64}") || !file.matches("/releases/[A-Za-z0-9._-]{1,100}\\.apk")) {
             throw new IllegalArgumentException();
         }
-        return new JSONObject().put("versionCode", code).put("versionName", version)
+        return new JSONObject().put("versionCode", code).put("minVersionCode", minimum).put("versionName", version)
                 .put("notes", notes).put("apk", file).put("sha256", sha);
     }
 

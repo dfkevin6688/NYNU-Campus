@@ -2494,6 +2494,7 @@ function animatePageEntry(name) {
 }
 let sheetMotion = null, sheetView = "", sheetClosing = false;
 function showSheetDialog(d, view) {
+  if ($("required-update").open) return;
   const opening = !d.open;
   const switching = sheetView !== view || sheetClosing;
   if (opening || switching) {
@@ -2531,6 +2532,7 @@ function closeSheet() {
   };
 }
 function openSheet(label, body, actions = "", includeClose = true) {
+  if ($("required-update").open) return;
   const d = $("dialog");
   $("sheet").innerHTML =
     '<span class="demo">' +
@@ -3157,6 +3159,7 @@ function act(a) {
     return;
   }
   if (a === "send-app-suggestion" && tab === "profile") { void sendAppSuggestion(); return; }
+  if (a === "cancel-suggestion" && tab === "profile") { void cancelAppSuggestion(); return; }
   if (a === "about-app" && tab === "profile") { showAboutApp(); return; }
   if (a === "open-project-repository" && tab === "profile" && $("dialog").open) {
     if (typeof window.CampusAccount?.openProjectRepository === "function") window.CampusAccount.openProjectRepository();
@@ -3540,6 +3543,7 @@ $("dialog").addEventListener("close", () => {
   sheetClosing = false;
 });
 window.dismissOrHome = () => {
+  if ($("required-update").open) return true;
   if ($("dialog").open) {
     closeSheet();
     return true;

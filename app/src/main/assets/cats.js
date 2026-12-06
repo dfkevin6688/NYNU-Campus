@@ -28,6 +28,7 @@
     upload: null,
     viewer: null,
     appealBusy: false,
+    appealTicket: "",
     noteStatus: "",
     followed: new Set(),
     seen: {},
@@ -35,12 +36,27 @@
     detailNewCount: 0,
     catalogBusy: null,
     catalogItems: null,
+    catalogVersion: "",
     catalogAt: 0,
     catalogCleared: false,
     cacheClearing: false,
     cacheGeneration: 0,
     savingPhoto: false,
+    ranking: null,
+    rankingBusy: false,
+    rankingLoading: false,
+    rankingError: "",
+    rankingRequest: 0,
+    rankingTimer: null,
+    rankingPrefetched: false,
+    detailVoteLoading: false,
+    detailVoteError: "",
   };
+  const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+  const MAX_UPLOAD_DIMENSION = 8000;
+  const RANKING_CACHE_KEY = "nynu-cat-ranking-v1";
+  const RANKING_CACHE_MS = 10 * 60 * 1000;
+  const rankingDay = () => new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Shanghai"}).format(new Date());
   const statusLabel = {
     campus: "在校",
     adopted: "已领养",
@@ -170,7 +186,7 @@
   }
   function writeCatalogCache(cats) {
     try {
-      localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ at: Date.now(), cats }));
+      localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ at: Date.now(), version: state.catalogVersion, cats }));
     } catch {}
   }
   function applyCatalog(cats) {
@@ -189,7 +205,8 @@
       local.serverPhotoCount = Number(item.photo_count) || 0;
       local.serverPhotoRevision = item.photo_revision;
       if (typeof item.cover === "string") local.serverCover = item.cover;
-      if (item.description) local.description = item.description;
+      if (typeof item.description === "string") local.description = item.description;
+      if (item.name) local.name = item.name;
       if (item.status && item.status !== "pending") local.status = item.status;
     }
   }
@@ -350,6 +367,7 @@
     try {
       const cached = readCatalogCache();
       if (state.catalogItems === null && cached) {
+        state.catalogVersion = cached.version || "";
         state.catalogItems = new Map(cached.cats.map((cat) => [cat.cat_id, cat]));
         applyCatalog(cached.cats);
         if (tab === "cats" && state.mode === "list" && !state.open) render();
@@ -360,6 +378,7 @@
       const checking = previous !== null && !force;
       const payload = {token: device.token};
       if (checking) {
+        payload.version = state.catalogVersion;
         payload.known = Object.fromEntries(Array.from(previous, ([id, item]) =>
           [id, [item.revision || "", Number(item.photo_count) || 0]]));
       }
@@ -394,7 +413,9 @@
       }
       state.catalogItems = items;
       applyCatalog(changed);
-      if (!checking || changed.length || removed.length) {
+      const versionChanged = state.catalogVersion !== reply.version;
+      state.catalogVersion = reply.version || "";
+      if (!checking || versionChanged || changed.length || removed.length) {
         writeCatalogCache(Array.from(items.values()));
         if (tab === "cats" && state.mode === "list" && !state.open) render();
       }
@@ -505,11 +526,12 @@
   };
 
   function listPage() {
+    void prefetchRanking();
     const count = seed.filter((cat) => cat.status === "campus").length;
     return `<section class="cat-page">
       <div class="cat-list-head">
         <div class="cat-title-line"><h1>咪咪</h1><span>已记录 ${count} 只</span></div>
-        <div class="cat-head-actions">${btn("公审", "cat-review", "cat-review-link")}
+        <div class="cat-head-actions">${btn("排行", "cat-ranking", "cat-review-link")}${btn("公审", "cat-review", "cat-review-link")}
           <button type="button" class="cat-more" aria-label="更多" data-act="cat-more">${icon("more")}</button>
         </div>
       </div>
@@ -520,6 +542,190 @@
       </div>
       ${swipeViewport(catListContent(), false, " cat-swipe")}
     </section>`;
+  }
+
+  function rankingContent() {
+    if (state.rankingLoading && !state.ranking) return '<p class="cat-rank-loading">正在读取排行榜…</p>';
+    if (!state.ranking) {
+      return '<div class="cat-rank-empty"><p>' + esc(state.rankingError || "暂时没有排行数据") +
+        '</p></div>';
+    }
+    const voted = new Set(state.ranking.voted || []);
+    const remaining = Math.max(0, Number(state.ranking.remaining) || 0);
+    const rows = (state.ranking.cats || []).map((item, index) => {
+      const cat = seed.find((value) => value.id === item.id) || {id: item.id, name: item.name};
+      const isVoted = voted.has(item.id);
+      const disabled = !isVoted && remaining <= 0;
+      const action = isVoted ? "cat-rank-cancel-" : "cat-rank-vote-";
+      return `<div class="cat-rank-row${index < 3 ? " cat-rank-top" : ""}">
+        <span class="cat-rank-no">${index + 1}</span>
+        ${photo(cat, "cat-rank-photo")}
+        <span class="cat-rank-main"><strong>${esc(cat.name || item.name)}</strong><small>${item.votes} 票</small></span>
+        <button type="button" class="cat-rank-vote${isVoted ? " cancel" : ""}" data-act="${action}${esc(item.id)}"
+          ${disabled ? "disabled" : ""}>${isVoted ? "取消" : "投 1 票"}</button>
+      </div>`;
+    }).join("");
+    return `<div class="cat-rank-summary"><strong>今日剩余 ${remaining} 票</strong>
+      <span>在校猫专属 · 每天 5 票 · 同一只猫每天 1 票 · 实时更新</span></div>
+      <div class="cat-rank-list">${rows || '<p class="cat-rank-loading">还没有猫收到票。</p>'}</div>`;
+  }
+
+  function renderRanking() {
+    const body = document.getElementById("cat-ranking-body");
+    if (body) body.innerHTML = rankingContent();
+  }
+
+  function readRankingCache() {
+    try {
+      const cached = JSON.parse(localStorage.getItem(RANKING_CACHE_KEY));
+      if (!cached || !Array.isArray(cached.cats) || !Array.isArray(cached.voted) ||
+          !Number.isFinite(cached.savedAt) || Date.now() - cached.savedAt > RANKING_CACHE_MS ||
+          cached.day !== rankingDay()) return null;
+      return cached;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveRankingCache(data) {
+    if (!data) return;
+    try {
+      localStorage.setItem(RANKING_CACHE_KEY, JSON.stringify({...data, savedAt: Date.now()}));
+    } catch {}
+  }
+
+  async function loadRanking(showLoading = false) {
+    const request = ++state.rankingRequest;
+    if (showLoading) {
+      state.rankingLoading = true;
+      state.rankingError = "";
+      renderRanking();
+    }
+    try {
+      const reply = await service("catRanking", {token: device.token});
+      if (request !== state.rankingRequest) return;
+      state.ranking = reply;
+      state.rankingError = "";
+      saveRankingCache(reply);
+    } catch (error) {
+      if (request !== state.rankingRequest) return;
+      state.rankingError = "排行榜读取失败，请稍后重试";
+    } finally {
+      if (request === state.rankingRequest) {
+        state.rankingLoading = false;
+        renderRanking();
+        if (tab === "cats" && state.mode === "detail" && state.open) render();
+      }
+    }
+  }
+
+  async function loadDetailVote(catId) {
+    if (!state.ranking) state.ranking = readRankingCache();
+    state.detailVoteLoading = !state.ranking;
+    state.detailVoteError = "";
+    try {
+      const reply = await service("catRanking", {token: device.token});
+      state.ranking = reply;
+      saveRankingCache(reply);
+    } catch {
+      if (!state.ranking) state.detailVoteError = "投票暂不可用";
+    } finally {
+      state.detailVoteLoading = false;
+      if (tab === "cats" && state.mode === "detail" && state.open === catId) render();
+    }
+  }
+
+  async function prefetchRanking() {
+    if (state.ranking || state.rankingPrefetched) return;
+    state.rankingPrefetched = true;
+    try {
+      const reply = await service("catRanking", {token: device.token});
+      if (!state.ranking) {
+        state.ranking = reply;
+        saveRankingCache(reply);
+      }
+    } catch {}
+  }
+
+  function openCatRanking() {    if (state.rankingTimer) clearInterval(state.rankingTimer);
+    const cached = readRankingCache();
+    state.ranking = cached;
+    state.rankingLoading = false;
+    state.rankingError = "";
+    const body = cached ? rankingContent() :
+      '<p class="cat-rank-loading">正在读取排行榜…</p>';
+    openCatSheet("累计人气榜 · 前 50 名", '<div id="cat-ranking-body" class="cat-ranking-body">' +
+      body + '</div>', btn("刷新排行榜", "cat-ranking-refresh", "cat-action ghost"));
+    loadRanking(!cached);
+    state.rankingTimer = setInterval(() => {
+      if (!$("dialog").open || !document.getElementById("cat-ranking-body")) {
+        clearInterval(state.rankingTimer);
+        state.rankingTimer = null;
+        return;
+      }
+      loadRanking(false);
+    }, 8000);
+  }
+
+  async function voteRankingCat(catId, cancel = false) {
+    if (!catId || state.rankingBusy || !state.ranking) return;
+    const cat = seed.find((value) => value.id === catId);
+    const previous = {
+      ...state.ranking,
+      cats: state.ranking.cats.map((row) => ({...row})),
+      voted: [...(state.ranking.voted || [])],
+    };
+    const voted = new Set(previous.voted);
+    if (cancel ? !voted.has(catId) : voted.has(catId)) return;
+    state.rankingBusy = true;
+    const action = (cancel ? "cat-rank-cancel-" : "cat-rank-vote-") + catId;
+    const buttons = [...document.querySelectorAll(`[data-act="${action}"]`)];
+    for (const button of buttons) {
+      button.classList.add("voting");
+      button.animate?.([
+        {transform: "scale(1)"},
+        {transform: "scale(.88)"},
+        {transform: "scale(1.04)"},
+        {transform: "scale(1)"},
+      ], {duration: 180, easing: "ease-out"});
+    }
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    const delta = cancel ? -1 : 1;
+    const cats = previous.cats.map((row) => row.id === catId
+      ? {...row, votes: Math.max(0, Number(row.votes || 0) + delta)} : row);
+    cats.sort((a, b) => Number(b.votes || 0) - Number(a.votes || 0) ||
+      String(a.name || "").localeCompare(String(b.name || ""), "zh-CN"));
+    if (cancel) voted.delete(catId);
+    else voted.add(catId);
+    state.ranking = {
+      ...state.ranking,
+      cats,
+      voted: [...voted],
+      remaining: Math.max(0, Number(previous.remaining || 0) + (cancel ? 1 : -1)),
+    };
+    saveRankingCache(state.ranking);
+    const renderVote = () => {
+      renderRanking();
+      if (tab === "cats" && state.mode === "detail" && state.open) render();
+    };
+    renderVote();
+    try {
+      const reply = await service("catVote", {
+        token: device.token, cat_id: catId, cat_name: cat?.name || "", votes: 1, cancel,
+      });
+      if (state.ranking && Number.isFinite(Number(reply?.remaining))) {
+        state.ranking.remaining = Math.max(0, Number(reply.remaining));
+        saveRankingCache(state.ranking);
+      }
+      notice(cancel ? "已取消投票" : "已投 1 票");
+    } catch (error) {
+      state.ranking = previous;
+      saveRankingCache(previous);
+      notice(cancel ? "取消投票失败，请稍后重试" : "投票失败，可能已投过这只猫或今日票数已用完");
+    } finally {
+      state.rankingBusy = false;
+      renderVote();
+    }
   }
 
   function catHeading(title, backAction = "cat-back") {
@@ -663,6 +869,22 @@
     return gallery.length || cat.photo || cat.serverCover ? (gallery.length || 1) + " 张照片" : "待补照片";
   }
 
+  function detailVoteButton(cat) {
+    if (state.detailVoteLoading) {
+      return '<button type="button" class="cat-action ghost cat-detail-vote" disabled>读取票数…</button>';
+    }
+    if (state.detailVoteError || !state.ranking) {
+      return '<button type="button" class="cat-action ghost cat-detail-vote" disabled>投票暂不可用</button>';
+    }
+    const item = (state.ranking.cats || []).find((row) => row.id === cat.id);
+    const voted = new Set(state.ranking.voted || []).has(cat.id);
+    const remaining = Math.max(0, Number(state.ranking.remaining) || 0);
+    const disabled = !voted && remaining <= 0;
+    const action = voted ? "cat-rank-cancel-" : "cat-rank-vote-";
+    return `<button type="button" class="cat-action ghost cat-detail-vote${voted ? " cancel" : ""}"
+      data-act="${action}${esc(cat.id)}" ${disabled ? "disabled" : ""}>${voted ? "取消投票" : "投 1 票 · " + (item?.votes || 0) + " 票"}</button>`;
+  }
+
   function detailPage() {
     const cat = seed.find((item) => item.id === state.open);
     if (!cat) return listPage();
@@ -678,8 +900,9 @@
           <p class="cat-detail-status">${esc(statusLabel[cat.status] || cat.status)}</p>
           ${cat.aliases ? `<p class="cat-detail-alias">别名 ${esc(cat.aliases)}</p>` : ""}
         </div></div>
-        <div class="cat-photo-tools"><span class="cat-photo-count">${detailPhotoCount(gallery, cat)}</span>
-          ${btn("上传照片", "cat-upload", "cat-action ghost")}</div>
+      <div class="cat-photo-tools"><span class="cat-photo-count">${detailPhotoCount(gallery, cat)}</span>
+        ${cat.status === "campus" ? detailVoteButton(cat) : ""}
+        ${btn("上传照片", "cat-upload", "cat-action ghost")}</div>
       </section>
       <div class="cat-note-region">${detailNote(note)}</div>
       <div class="cat-photo-region">${detailPhotos(cat, gallery)}</div>
@@ -841,6 +1064,10 @@
   function previewUpload(file) {
     const cat = seed.find((item) => item.id === state.open);
     if (!cat || state.uploadBusy) return;
+    if (file.size > MAX_UPLOAD_BYTES) {
+      notice("照片不能超过 20MB，请重新拍摄或选择");
+      return;
+    }
     if (state.upload) URL.revokeObjectURL(state.upload.url);
     const url = URL.createObjectURL(file);
     state.upload = { cat, url };
@@ -856,26 +1083,51 @@
       btn("重选", "cat-repick", "cat-action ghost") + btn("提交公审", "cat-confirm-upload", "cat-action"));
   }
 
+  function jpegBytes(dataUrl) {
+    const comma = dataUrl.indexOf(",");
+    return comma < 0 ? dataUrl.length : Math.ceil((dataUrl.length - comma - 1) * 3 / 4);
+  }
+
+  async function compressedCatPhoto(url, maxSide = 1707, targetBytes = 500 * 1024) {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    if (image.width > MAX_UPLOAD_DIMENSION || image.height > MAX_UPLOAD_DIMENSION) {
+      throw new Error("照片尺寸过大，请重新拍摄或选择");
+    }
+    let width = Math.max(1, Math.round(image.width));
+    let height = Math.max(1, Math.round(image.height));
+    const initial = Math.min(1, maxSide / Math.max(width, height));
+    width = Math.max(1, Math.round(width * initial));
+    height = Math.max(1, Math.round(height * initial));
+    let last = "";
+    for (let resize = 0; resize < 4; resize++) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext("2d").drawImage(image, 0, 0, width, height);
+      for (let quality = 0.85; quality >= 0.56; quality -= 0.06) {
+        const data = canvas.toDataURL("image/jpeg", quality);
+        last = data;
+        if (jpegBytes(data) <= targetBytes || (resize === 3 && quality < 0.6)) return data;
+      }
+      width = Math.max(1, Math.round(width * 0.85));
+      height = Math.max(1, Math.round(height * 0.85));
+    }
+    return last;
+  }
+
   async function uploadPhoto() {
     if (!state.upload || state.uploadBusy) return;
     const { cat, url } = state.upload;
     const form = $("sheet").querySelector(".cat-sheet");
     state.uploadBusy = true;
-    formBusy(form, true, "正在提交…");
+    formBusy(form, true, "正在压缩并提交…");
     try {
-      const image = new Image();
-      image.src = url;
-      await image.decode();
-      const max = 1600;
-      const scale = Math.min(1, max / Math.max(image.width, image.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.round(image.width * scale));
-      canvas.height = Math.max(1, Math.round(image.height * scale));
-      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
       const location = document.getElementById("cat-upload-location")?.value || "不确定";
       const reply = await service("catUpload", {
         token: device.token, cat_id: cat.id, cat_name: cat.name,
-        caption: "拍摄区域：" + location, image: canvas.toDataURL("image/jpeg", 0.82),
+        caption: "拍摄区域：" + location, image: await compressedCatPhoto(url), raw: true,
       });
       const message = reply?.status === "pending" ? "已提交，等待公审。" : "已提交。";
       recordActivity(cat, "照片投稿", message);
@@ -929,7 +1181,7 @@
     job.done = (async () => {
       try {
         const reply = await service("catGallery", {
-          token: device.token, cat_id: catId, offset: 0,
+          token: device.token, cat_id: catId,
           limit: GALLERY_FIRST_PAGE_SIZE,
         });
         if (!Array.isArray(reply?.photos)) throw new Error("gallery");
@@ -943,7 +1195,7 @@
           liked: !!item.liked,
         }));
         const total = Number(reply.total) || 0;
-        const next = Number(reply.next_offset) > 0 ? Number(reply.next_offset) : null;
+        const next = reply.next_cursor || null;
         state.gallery[catId] = incoming;
         state.galleryTotal[catId] = total;
         state.galleryNext[catId] = next;
@@ -989,8 +1241,7 @@
           state.gallery[catId] = cached.photos;
           state.galleryTotal[catId] = Number(cached.total) || cached.photos.length;
           state.galleryRevision[catId] = cached.revision;
-          const complete = cached.photos.length >= state.galleryTotal[catId];
-          state.galleryNext[catId] = "next" in cached ? cached.next : complete ? null : undefined;
+          state.galleryNext[catId] = typeof cached.next === "string" ? cached.next : null;
           if (cached.note) state.serverNotes[catId] = cached.note;
           update();
         }
@@ -1004,15 +1255,15 @@
       const oldTotal = state.galleryTotal[catId];
       const knownRevision = state.galleryRevision[catId];
       const catalogRevision = cat.serverPhotoRevision;
-      const requestedOffset = mode === "more" ? state.galleryNext[catId] : 0;
+      const cursor = mode === "more" ? state.galleryNext[catId] : undefined;
       const reply = await service("catGallery", {
-        token: device.token, cat_id: catId, offset: requestedOffset,
+        token: device.token, cat_id: catId, before: cursor,
         limit: mode === "more" ? GALLERY_PAGE_SIZE : GALLERY_FIRST_PAGE_SIZE,
-        revision: requestedOffset ? knownRevision : undefined,
+        revision: cursor ? knownRevision : undefined,
       });
       if (state.galleryBusy[catId] !== request) return;
       if (!Array.isArray(reply?.photos)) throw new Error("gallery");
-      const offset = reply.offset ?? requestedOffset;
+      const append = reply.append === true;
       const oldById = new Map(previous.map((item) => [item.id, item]));
       const incoming = reply.photos.filter((item) => item.thumb).map((item) => {
         const existing = oldById.get(item.photo_id);
@@ -1021,33 +1272,29 @@
         const likes = Number(item.likes) || 0;
         const liked = !!item.liked;
         return existing?.url === item.thumb && existing.caption === caption && existing.browse === browse
-          ? {...existing, likes, liked}
+          ? (likes === existing.likes && liked === existing.liked ? existing : {...existing, likes, liked})
           : {url: item.thumb, browse, id: item.photo_id, caption, likes, liked};
       });
       const total = Number(reply.total) || 0;
-      const next = Number(reply.next_offset) > offset ? Number(reply.next_offset) : null;
-      const replacing = !offset && previous.length && knownRevision !== reply.photo_revision;
+      const next = reply.next_cursor || null;
+      const replacing = !append && previous.length && knownRevision !== reply.photo_revision;
       if (replacing && tab === "cats" && state.mode === "detail" && state.open === catId) {
         // Keep cached photos visible until the replacement thumbnails can be painted.
         await Promise.all(incoming.filter((item) => item.url !== oldById.get(item.id)?.url).map((item) =>
-          decodePhoto(item.url)));
+          decodePhoto(item.url).catch(() => {})));
         if (state.galleryBusy[catId] !== request) return;
       }
       animatePhotos = !replacing;
       const sameFirstPage = mode !== "refresh" && total === oldTotal && incoming.length > 0 &&
         (!knownRevision || knownRevision === reply.photo_revision) &&
         incoming.every((item, index) => item === previous[index]);
-      if (offset > 0) {
+      if (append) {
         state.gallery[catId] = previous.concat(incoming.filter((item) => !oldById.has(item.id)));
       } else if (!sameFirstPage || next == null) {
         state.gallery[catId] = incoming;
       }
-      if (offset > 0 || !sameFirstPage || next == null || state.galleryNext[catId] === undefined) {
+      if (append || !sameFirstPage || next == null || state.galleryNext[catId] == null) {
         state.galleryNext[catId] = next;
-        // Legacy caches held all pages without recording their next offset.
-        if (!offset && sameFirstPage && previous.length > incoming.length) {
-          state.galleryNext[catId] = previous.length < total ? previous.length : null;
-        }
       }
       state.galleryTotal[catId] = total;
       state.galleryRevision[catId] = reply.photo_revision;
@@ -1135,9 +1382,35 @@
         detail: document.getElementById("cat-appeal-detail").value, contact: "",
       });
       recordActivity(cat, "信息纠错", "已提交，待处理。", reply?.ticket);
-      if (form.isConnected) { closeSheet(); notice("纠错已提交"); }
+      state.appealTicket = reply?.ticket || "";
+      if (form.isConnected) {
+        openCatSheet("纠错已提交",
+          '<p>已提交给管理员，等待处理。</p><p class="cat-form-status">纠错编号：' +
+          esc(reply?.ticket || "-") + '</p>',
+          btn("取消本次纠错", "cat-cancel-appeal", "cat-action ghost"));
+        notice("纠错已提交");
+      }
     } catch (error) {
       formBusy(form, false, error?.message || "提交失败，请重试。");
+    } finally {
+      state.appealBusy = false;
+    }
+  }
+
+  async function cancelAppeal() {
+    if (!state.appealTicket || state.appealBusy) return;
+    const ticket = state.appealTicket;
+    state.appealBusy = true;
+    try {
+      await service("catAppealCancel", {token: device.token, ticket});
+      state.appealTicket = "";
+      closeSheet();
+      notice("已取消本次纠错");
+    } catch (error) {
+      if ($("dialog").open) {
+        openCatSheet("取消失败", '<p>这次纠错可能已被处理，或网络暂时不可用。</p>',
+          btn("重试", "cat-cancel-appeal", "cat-action ghost"));
+      }
     } finally {
       state.appealBusy = false;
     }
@@ -1809,6 +2082,16 @@
       return;
     }
     if (name === "cat-copy-code") { copyDeviceCode(); return; }
+    if (name === "cat-ranking") { openCatRanking(); return; }
+    if (name === "cat-ranking-refresh") { loadRanking(true); return; }
+    if (name.startsWith("cat-rank-vote-")) {
+      voteRankingCat(name.slice("cat-rank-vote-".length));
+      return;
+    }
+    if (name.startsWith("cat-rank-cancel-")) {
+      voteRankingCat(name.slice("cat-rank-cancel-".length), true);
+      return;
+    }
     if (name === "cat-review") {
       leaveList("review", name);
       openReview();
@@ -1829,6 +2112,7 @@
     if (name === "cat-save-note") { saveNote(); return; }
     if (name === "cat-appeal") { openAppeal(); return; }
     if (name === "cat-submit-appeal") { submitAppeal(); return; }
+    if (name === "cat-cancel-appeal") { cancelAppeal(); return; }
     if (name === "cat-view-prev" || name === "cat-view-next") { hideViewerMenu(); stepViewer(name === "cat-view-prev" ? -1 : 1); return; }
     if (name === "cat-view-like") { toggleViewerLike(); return; }
     if (name === "cat-view-menu") {
@@ -1910,6 +2194,7 @@
         state.detailNewCount = 0;
         leaveList("detail", name);
         loadGallery(catId);
+        loadDetailVote(catId);
       };
       const source = $("main").querySelector(`[data-act="${name}"] .cat-thumb`);
       if (typeof document.startViewTransition !== "function" || !source) {

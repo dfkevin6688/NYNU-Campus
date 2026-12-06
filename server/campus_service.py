@@ -2,7 +2,6 @@
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from html import escape
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -25,9 +24,7 @@ ADMIN = os.environ.get("NYNU_ADMIN_PASSWORD", "")
 RELEASE = Path(os.environ.get("NYNU_UPDATE_MANIFEST", "update.json"))
 CAT_DIR = Path(os.environ.get("NYNU_CAT_DIR", "/var/lib/nynu-campus/cats"))
 MEDIA_PREFIX = os.environ.get("NYNU_MEDIA_PREFIX", "/nynu/media").rstrip("/")
-MEDIA_VERSION = os.environ.get("NYNU_MEDIA_VERSION", "").strip()
 RATE_LIMIT_DISABLED = os.environ.get("NYNU_RATE_LIMIT_DISABLED", "0") == "1"
-_MEDIA_VERSION_PREFIX = (MEDIA_VERSION + "-") if MEDIA_VERSION else ""
 _PUBLIC_ORIGIN = urlsplit(os.environ.get("NYNU_ORIGIN", ""))
 MEDIA_BASE = ("%s://%s%s" % (_PUBLIC_ORIGIN.scheme, _PUBLIC_ORIGIN.netloc, MEDIA_PREFIX)
               if _PUBLIC_ORIGIN.scheme and _PUBLIC_ORIGIN.netloc else MEDIA_PREFIX)
@@ -93,6 +90,14 @@ CREATE TABLE IF NOT EXISTS cat_photo_likes (
     device_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     PRIMARY KEY(photo_id, device_hash)
+);
+CREATE TABLE IF NOT EXISTS cat_votes (
+    day TEXT NOT NULL,
+    device_hash TEXT NOT NULL,
+    cat_id TEXT NOT NULL,
+    votes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(day, device_hash, cat_id)
 );
 CREATE TABLE IF NOT EXISTS review_tasks (
     task_id TEXT PRIMARY KEY,
@@ -364,20 +369,41 @@ def table(headers, rows, *, label=""):
             "<table><thead>" + render(headers, "th") + "</thead><tbody>" + body + "</tbody></table></div>")
 
 
+def suggestion_owner(token):
+    if not isinstance(token, str) or not matches(re.compile(r"[A-Za-z0-9_-]{16,128}"), token):
+        raise ValueError("device")
+    return device_hash(token)
+
+
 def save_suggestion(db, data):
-    if not isinstance(data, dict) or data.keys() != {"id", "category", "message"}:
+    if not isinstance(data, dict) or data.keys() != {"id", "category", "message", "token"}:
         raise ValueError("format")
     key, category, message = data["id"], data["category"], data["message"]
     if not is_uuid(key) or not isinstance(category, str) or category not in SUGGESTION_TYPES:
         raise ValueError("category")
     if not isinstance(message, str) or not 1 <= len(message.strip()) <= 500:
         raise ValueError("message")
+    owner = suggestion_owner(data["token"])
     message = message.strip().replace("\r\n", "\n").replace("\r", "\n")
-    db.execute("""INSERT OR IGNORE INTO suggestions(id,received,category,message)
-                  VALUES (?,?,?,?)""",
-               (key, datetime.now(BEIJING).isoformat(timespec="seconds"), category, message))
-    if db.execute("SELECT category,message FROM suggestions WHERE id=?", (key,)).fetchone() != (category, message):
+    db.execute("INSERT OR IGNORE INTO suggestions(id,received,category,message,device_hash) VALUES (?,?,?,?,?)",
+               (key, iso_now(), category, message, owner))
+    if db.execute("SELECT category,message,device_hash FROM suggestions WHERE id=?", (key,)).fetchone() != (category, message, owner):
         raise ValueError("submission id already used")
+
+
+def cancel_suggestion(db, data):
+    if not isinstance(data, dict) or data.keys() != {"id", "token"} or not is_uuid(data.get("id")):
+        raise ValueError("format")
+    owner = suggestion_owner(data["token"])
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT status FROM suggestions WHERE id=? AND device_hash=?",
+                     (data["id"], owner)).fetchone()
+    if not row or row[0] not in ("pending", "cancelled"):
+        raise ValueError("suggestion unavailable")
+    if row[0] == "pending":
+        db.execute("UPDATE suggestions SET status='cancelled', message='' WHERE id=?",
+                   (data["id"],))
+    return {"accepted": True}
 
 
 def admin_document(title, subtitle, body, *, back=False):
@@ -422,12 +448,12 @@ def course_list(pending, rules):
 def feedback_page(db, category=""):
     category = category if category in SUGGESTION_TYPES else ""
     if category:
-        total = db.execute("SELECT COUNT(*) FROM suggestions WHERE category=?", (category,)).fetchone()[0]
-        rows = db.execute("SELECT received,category,message FROM suggestions WHERE category=? "
+        total = db.execute("SELECT COUNT(*) FROM suggestions WHERE status!='cancelled' AND category=?", (category,)).fetchone()[0]
+        rows = db.execute("SELECT received,category,message FROM suggestions WHERE status!='cancelled' AND category=? "
                           "ORDER BY received DESC, rowid DESC LIMIT 500", (category,)).fetchall()
     else:
-        total = db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
-        rows = db.execute("SELECT received,category,message FROM suggestions "
+        total = db.execute("SELECT COUNT(*) FROM suggestions WHERE status!='cancelled'").fetchone()[0]
+        rows = db.execute("SELECT received,category,message FROM suggestions WHERE status!='cancelled' "
                           "ORDER BY received DESC, rowid DESC LIMIT 500").fetchall()
     rows = ((received[:19].replace("T", " "), SUGGESTION_TYPES[kind], message)
             for received, kind, message in rows)
@@ -528,9 +554,9 @@ def reviews_page(db):
 def dashboard(db, start, end):
     count, (daily, weekly, monthly), trend, counts, versions, rates = report(db, start, end)
     suggestions = db.execute(
-        "SELECT received,category,message FROM suggestions ORDER BY received DESC, rowid DESC LIMIT 6"
+        "SELECT received,category,message FROM suggestions WHERE status!='cancelled' ORDER BY received DESC, rowid DESC LIMIT 6"
     ).fetchall()
-    suggestion_total = db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
+    suggestion_total = db.execute("SELECT COUNT(*) FROM suggestions WHERE status!='cancelled'").fetchone()[0]
     suggestion_rows = ((received[:19].replace("T", " "), SUGGESTION_TYPES[category], message)
                        for received, category, message in suggestions)
     pending = db.execute("SELECT id,term,course,method FROM feedback ORDER BY id DESC LIMIT 500").fetchall()
@@ -595,10 +621,22 @@ def register_device(db, token, requested_code="", legacy_token=""):
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", token):
         raise ValueError("device")
     digest = device_hash(token)
-    row = db.execute("SELECT device_code, role, status FROM devices WHERE device_hash=?", (digest,)).fetchone()
+    def lookup():
+        return db.execute("SELECT device_code,role,status,last_seen_epoch FROM devices WHERE device_hash=?",
+                          (digest,)).fetchone()
+
+    now = int(time.time())
+    row = lookup()
+    if row and (row[2] != "active" or now - (row[3] or 0) < 600):
+        return digest, *row[:3]
+    db.execute("BEGIN IMMEDIATE")
+    row = lookup()
     if row:
-        db.execute("UPDATE devices SET last_seen=? WHERE device_hash=?", (iso_now(), digest))
-        return digest, row[0], row[1], row[2]
+        if row[2] == "active" and now - (row[3] or 0) >= 600:
+            db.execute("UPDATE devices SET last_seen=?,last_seen_epoch=? WHERE device_hash=?",
+                       (iso_now(), now, digest))
+        db.commit()
+        return digest, *row[:3]
     # One-time migration from the old random local token to the phone-bound token.
     if isinstance(legacy_token, str) and legacy_token != token:
         old_digest = device_hash(legacy_token)
@@ -606,8 +644,9 @@ def register_device(db, token, requested_code="", legacy_token=""):
                          (old_digest,)).fetchone()
         if old:
             try:
-                db.execute("UPDATE devices SET device_hash=?,last_seen=? WHERE device_hash=?",
-                           (digest, iso_now(), old_digest))
+                db.execute("UPDATE devices SET device_hash=?,last_seen=?,last_seen_epoch=? WHERE device_hash=?",
+                           (digest, iso_now(), now, old_digest))
+                db.commit()
                 return digest, old[0], old[1], old[2]
             except sqlite3.IntegrityError:
                 pass
@@ -620,8 +659,9 @@ def register_device(db, token, requested_code="", legacy_token=""):
     else:
         raise ValueError("device code")
     stamp = iso_now()
-    db.execute("INSERT INTO devices(device_hash, device_code, role, status, first_seen, last_seen) "
-               "VALUES (?,?,?,?,?,?)", (digest, code, "user", "active", stamp, stamp))
+    db.execute("INSERT INTO devices(device_hash, device_code, role, status, first_seen, last_seen, last_seen_epoch) "
+               "VALUES (?,?,?,?,?,?,?)", (digest, code, "user", "active", stamp, stamp, now))
+    db.commit()
     return digest, code, "user", "active"
 
 
@@ -632,75 +672,11 @@ def thumb_data(path):
         return ""
 
 
-def grid_thumb_data(path, photo_id):
-    """Small square-ish grid asset; cache it after the first request."""
-    cached = CAT_DIR / "grid" / (photo_id + ".jpg")
-    if cached.is_file():
-        return thumb_data(cached)
-    try:
-        from PIL import Image
-        image = Image.open(path).convert("RGB")
-        image.thumbnail((320, 320), getattr(Image, "Resampling", Image).LANCZOS)
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        image.save(cached, "JPEG", quality=78, optimize=True)
-        return thumb_data(cached)
-    except Exception:
-        return thumb_data(path)
-
-
-def view_thumb_data(path, photo_id):
-    """Aspect-preserving tiny image for the viewer's first paint."""
-    asset = view_asset(path, photo_id)
-    return webp_data(asset) if asset else ""
-
-
 def webp_data(path):
     try:
         return "data:image/webp;base64," + base64.b64encode(Path(path).read_bytes()).decode()
     except OSError:
         return ""
-
-
-def ensure_webp(source, target, max_side, quality):
-    """Generate a cache file once; never overwrite the source."""
-    if target.is_file() and target.stat().st_size > 0:
-        return True
-    temporary = None
-    try:
-        from PIL import Image
-        target.parent.mkdir(parents=True, exist_ok=True)
-        image = Image.open(source).convert("RGB")
-        image.thumbnail((max_side, max_side), getattr(Image, "Resampling", Image).LANCZOS)
-        temporary = target.with_name(target.name + ".%d.%d.tmp" % (os.getpid(), threading.get_ident()))
-        image.save(temporary, "WEBP", quality=quality, method=6)
-        os.replace(temporary, target)
-        return True
-    except Exception:
-        if temporary:
-            try:
-                temporary.unlink()
-            except OSError:
-                pass
-        return False
-
-
-def view_asset(path, photo_id):
-    target = CAT_DIR / "view" / (photo_id + ".webp")
-    return target if ensure_webp(path, target, 360, 78) else None
-
-
-def browse_asset(path, photo_id):
-    target = CAT_DIR / "browse" / (photo_id + ".webp")
-    return target if ensure_webp(path, target, 1080, 80) else None
-
-
-def media_url(kind, photo_id, revision):
-    return "%s/%s/%s.webp?v=%s%s" % (MEDIA_BASE, kind, photo_id, _MEDIA_VERSION_PREFIX, revision)
-
-
-def cover_asset(path, cat_id):
-    target = CAT_DIR / "covers" / (cat_id + ".webp")
-    return target if ensure_webp(path, target, 160, 80) else None
 
 
 def invalidate_cover(cat_id):
@@ -710,29 +686,7 @@ def invalidate_cover(cat_id):
         pass
 
 
-def cover_data(path):
-    try:
-        stamp = Path(path).stat()
-    except OSError:
-        return ""
-    return cached_cover_data(path, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
-
-
-@lru_cache(maxsize=256)
-def cached_cover_data(path, modified_ns, changed_ns, size):
-    try:
-        from PIL import Image
-        with Image.open(path) as source:
-            image = source.convert("RGB")
-        image.thumbnail((160, 160), getattr(Image, "Resampling", Image).LANCZOS)
-        out = io.BytesIO()
-        image.save(out, "JPEG", quality=72, optimize=True)
-        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
-    except Exception:
-        return ""
-
-
-def save_cat_photo(db, token, cat_id, cat_name, image_value, caption=""):
+def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=False):
     digest, code, role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
@@ -769,7 +723,10 @@ def save_cat_photo(db, token, cat_id, cat_name, image_value, caption=""):
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
     original_path = CAT_DIR / "original" / (photo_id + ".jpg")
     thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
-    image.save(original_path, "JPEG", quality=90, optimize=True)
+    if raw and image_value.startswith("data:image/jpeg"):
+        original_path.write_bytes(raw)
+    else:
+        image.save(original_path, "JPEG", quality=90, optimize=True)
     thumb.save(thumb_path, "JPEG", quality=82, optimize=True)
     if cat_id:
         if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
@@ -836,8 +793,9 @@ def save_import_photo(db, data):
         return {"photo_id": photo_id, "status": "exists"}
     (CAT_DIR / "original").mkdir(parents=True, exist_ok=True)
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
-    original_path = CAT_DIR / "original" / (photo_id + ".jpg")
-    thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
+    source_id = photo_id + "." + secrets.token_hex(8)
+    original_path = CAT_DIR / "original" / (source_id + ".jpg")
+    thumb_path = CAT_DIR / "thumb" / (source_id + ".jpg")
     if data.get("raw") is True and image_value.startswith("data:image/jpeg"):
         original_path.write_bytes(raw)
     else:
@@ -857,87 +815,172 @@ def save_import_photo(db, data):
         thumb_path.write_bytes(thumb_raw)
     else:
         thumb.save(thumb_path, "JPEG", quality=88, optimize=True)
+    thumb_revision, browse_revision = photo_assets(original_path, photo_id)
     stamp = iso_now("microseconds")
     db.execute("INSERT OR IGNORE INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
                (cat_id, cat_name, status, stamp))
     if exists:
         db.execute("UPDATE cat_photos SET cat_id=?,original_path=?,thumb_path=?,caption=?,"
-                   "status='approved',reviewed_at=? WHERE photo_id=?",
-                   (cat_id, str(original_path), str(thumb_path), "单猫确认压缩导入", stamp, photo_id))
+                   "status='approved',reviewed_at=?,thumb_revision=?,browse_revision=? WHERE photo_id=?",
+                   (cat_id, str(original_path), str(thumb_path), "单猫确认压缩导入", stamp,
+                    thumb_revision, browse_revision, photo_id))
     else:
         db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
-                   "caption,status,created_at,reviewed_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                   "caption,status,created_at,reviewed_at,thumb_revision,browse_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                    (photo_id, cat_id, "bulk-import", str(original_path), str(thumb_path),
-                    "单猫确认压缩导入", "approved", stamp, stamp))
+                    "单猫确认压缩导入", "approved", stamp, stamp, thumb_revision, browse_revision))
     invalidate_browse(photo_id)
     invalidate_cover(cat_id)
-    view_asset(str(original_path), photo_id)
-    browse_asset(str(original_path), photo_id)
     return {"photo_id": photo_id, "status": "replaced" if exists else "approved"}
 
 
-def cat_photo_revisions(db, cat_id=None):
-    sql = ("SELECT cat_id,photo_id,reviewed_at,caption,thumb_path,preview_path FROM cat_photos "
-           "WHERE status='approved'")
-    condition, params = (" AND cat_id=?", (cat_id,)) if cat_id is not None else (
-        " AND cat_id NOT LIKE 'cat-multi%'", ())
-    revisions = {}
-    for row in db.execute(sql + condition + " ORDER BY cat_id,photo_id", params):
-        if row[0] not in revisions:
-            revisions[row[0]] = hashlib.sha256()
-        revisions[row[0]].update(json.dumps(row[1:], separators=(",", ":")).encode("utf-8"))
-    return {key: digest.hexdigest()[:24] for key, digest in revisions.items()}
+def versioned_asset(source, kind, identifier, private=False):
+    from PIL import Image, ImageOps
+    from tempfile import NamedTemporaryFile
+
+    size, quality = {"view": (360, 78), "browse": (1080, 80), "covers": (160, 80)}[kind]
+    folder = CAT_DIR / "pending" / kind if private else CAT_DIR / kind
+    folder.mkdir(parents=True, exist_ok=True)
+    with Image.open(source) as original:
+        image = ImageOps.exif_transpose(original).convert("RGB")
+    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+    with NamedTemporaryFile(dir=folder, suffix=".tmp", delete=False) as temporary:
+        staged = Path(temporary.name)
+    try:
+        image.save(staged, "WEBP", quality=quality, method=6)
+        content = staged.read_bytes()
+        with Image.open(io.BytesIO(content)) as check:
+            if check.format != "WEBP" or max(check.size) > size:
+                raise ValueError("derived image")
+            check.load()
+        revision = hashlib.sha256(content).hexdigest()
+        target = folder / f"{identifier}.{revision}.webp"
+        # Nginx workers may run as a different user from the service.
+        staged.chmod(0o644)
+        os.replace(staged, target)
+        return revision
+    finally:
+        staged.unlink(missing_ok=True)
 
 
-def cat_catalog(db, token, known=None, cover_ids=None):
+def photo_assets(source, photo_id, private=False):
+    return tuple(versioned_asset(source, kind, photo_id, private) for kind in ("view", "browse"))
+
+
+def publish_review_assets(photo_id, assets):
+    for kind, revision in zip(("view", "browse"), assets):
+        name = f"{photo_id}.{revision}.webp"
+        target = CAT_DIR / kind / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.is_file():
+            try:
+                os.link(CAT_DIR / "pending" / kind / name, target)
+            except FileExistsError:
+                pass
+
+
+def asset_url(kind, identifier, revision):
+    filename = f"{identifier}.{revision}.webp"
+    if revision and (CAT_DIR / kind / filename).is_file():
+        return f"{MEDIA_BASE}/{kind}/{filename}"
+    return ""
+
+
+def cat_catalog(db, token, known=None, cover_ids=None, known_version=None):
     _digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
+    db.execute("BEGIN")
+    version = str(db.execute("SELECT revision FROM catalog_state WHERE id=1").fetchone()[0])
+    if known is not None and version == known_version:
+        return {"version": version, "cats": [], "removed": []}
     rows = db.execute(
         "SELECT c.cat_id,c.name,c.status,COUNT(p.photo_id),MAX(p.reviewed_at),"
         "COALESCE((SELECT text FROM cat_notes n WHERE n.cat_id=c.cat_id),''),"
-        "(SELECT thumb_path FROM cat_photos cover WHERE cover.cat_id=c.cat_id AND cover.status='approved' "
-        "ORDER BY cover.reviewed_at DESC, cover.photo_id DESC LIMIT 1), c.cover_path "
+        "c.gallery_revision,c.cover_revision,latest.photo_id,latest.thumb_revision "
         "FROM cats c LEFT JOIN cat_photos p ON p.cat_id=c.cat_id AND p.status='approved' "
-        "WHERE c.cat_id NOT LIKE 'cat-multi%' "
-        "GROUP BY c.cat_id,c.name,c.status ORDER BY c.name").fetchall()
-    version = max((row[4] or "" for row in rows), default="")
-    revisions = cat_photo_revisions(db)
+        "LEFT JOIN cat_photos latest ON latest.photo_id=("
+        "SELECT cover.photo_id FROM cat_photos cover WHERE cover.cat_id=c.cat_id AND cover.status='approved' "
+        "ORDER BY cover.reviewed_at DESC,cover.photo_id DESC LIMIT 1) "
+        "WHERE c.cat_id NOT LIKE 'cat-multi%' GROUP BY c.cat_id ORDER BY c.name").fetchall()
+    db.commit()
     cats = []
-    for cat_id, name, status, count, updated_at, description, thumb, cover in rows:
+    for cat_id, name, status, count, updated_at, description, gallery, cover, photo_id, thumbnail in rows:
         if cover_ids is not None and cat_id not in cover_ids:
             continue
-        cover_revision = ""
-        source = cover or thumb
-        if source:
-            try:
-                stamp = Path(source).stat()
-                kind = "custom" if cover else "default"
-                cover_revision = "{}-{}-{}-{}".format(kind, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
-            except OSError:
-                pass
-        photo_revision = revisions.get(cat_id, "")
+        cover_revision = cover or thumbnail or ""
         revision = hashlib.sha256(json.dumps(
-            (name, status, description, photo_revision, cover_revision), separators=(",", ":")
+            (name, status, description, gallery, cover_revision, photo_id), separators=(",", ":")
         ).encode("utf-8")).hexdigest()[:24]
         item = {"cat_id": cat_id, "name": name, "status": status, "photo_count": count,
-                "updated_at": updated_at or "", "description": description,
-                "photo_revision": photo_revision, "revision": revision, "cover_revision": cover_revision}
+                "updated_at": updated_at or "", "description": description, "photo_revision": str(gallery),
+                "revision": revision, "cover_revision": cover_revision,
+                "cover": asset_url("covers", cat_id, cover) if cover else asset_url("view", photo_id, thumbnail)}
         if known is None:
-            asset = cover_asset(source, cat_id) if source else None
-            item["cover"] = media_url("covers", cat_id, revision) if asset else ""
             cats.append(item)
         else:
             previous, old_count = known.get(cat_id, ("", 0))
             if revision != previous:
                 item["photo_delta"] = count - old_count
                 cats.append(item)
-    if known is None:
-        return {"version": version, "cats": cats}
-    return {"cats": cats, "removed": sorted(known.keys() - {row[0] for row in rows})}
+    removed = [] if known is None else sorted(known.keys() - {row[0] for row in rows})
+    return {"version": version, "cats": cats, "removed": removed}
 
 
-def cat_updates(db, token, known):
+def cat_ranking(db, token):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    day = today().isoformat()
+    used = db.execute("SELECT COALESCE(SUM(votes),0) FROM cat_votes WHERE day=? AND device_hash=?",
+                      (day, digest)).fetchone()[0]
+    rows = db.execute(
+        "SELECT c.cat_id,c.name,COALESCE(SUM(v.votes),0) FROM cats c "
+        "LEFT JOIN cat_votes v ON v.cat_id=c.cat_id "
+        "WHERE c.cat_id NOT LIKE 'cat-multi%' AND c.status='campus' "
+        "GROUP BY c.cat_id,c.name ORDER BY 3 DESC,c.name LIMIT 50").fetchall()
+    voted = [row[0] for row in db.execute(
+        "SELECT cat_id FROM cat_votes WHERE day=? AND device_hash=? ORDER BY cat_id",
+        (day, digest)).fetchall()]
+    return {"day": day, "scope": "all", "remaining": max(0, 5 - int(used)), "voted": voted,
+            "cats": [{"id": cat_id, "name": name, "votes": int(votes)}
+                     for cat_id, name, votes in rows]}
+
+
+def cat_vote(db, token, cat_id, cat_name="", votes=1, cancel=False):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        raise ValueError("cat")
+    if type(votes) is not int or votes != 1:
+        raise ValueError("votes")
+    if not isinstance(cat_name, str):
+        cat_name = ""
+    cat_name = cat_name.strip()[:60]
+    day = today().isoformat()
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    used = db.execute("SELECT COALESCE(SUM(votes),0) FROM cat_votes WHERE day=? AND device_hash=?",
+                      (day, digest)).fetchone()[0]
+    voted = db.execute("SELECT 1 FROM cat_votes WHERE day=? AND device_hash=? AND cat_id=?",
+                       (day, digest, cat_id)).fetchone()
+    if cancel:
+        if voted:
+            db.execute("DELETE FROM cat_votes WHERE day=? AND device_hash=? AND cat_id=?", (day, digest, cat_id))
+        return {"accepted": True, "cancelled": True, "remaining": max(0, 5 - int(used) + bool(voted))}
+    if voted:
+        return {"accepted": True, "remaining": max(0, 5 - int(used))}
+    if int(used) + votes > 5:
+        raise ValueError("votes used")
+    if not db.execute("SELECT 1 FROM cats WHERE cat_id=? AND status='campus'", (cat_id,)).fetchone():
+        raise ValueError("cat")
+    db.execute("INSERT INTO cat_votes(day,device_hash,cat_id,votes,updated_at) VALUES(?,?,?,?,?)",
+               (day, digest, cat_id, votes, iso_now()))
+    return {"accepted": True, "remaining": max(0, 5 - int(used) - votes)}
+
+
+def cat_updates(db, token, known, version=None):
     if not isinstance(known, dict):
         raise ValueError("catalog")
     for cat_id, entry in known.items():
@@ -946,7 +989,7 @@ def cat_updates(db, token, known):
                 not isinstance(entry[0], str) or not re.fullmatch(r"(?:[a-f0-9]{24})?", entry[0]) or
                 type(entry[1]) is not int or entry[1] < 0):
             raise ValueError("catalog entry")
-    return cat_catalog(db, token, known)
+    return cat_catalog(db, token, known, known_version=version)
 
 
 def cat_photo(db, token, photo_id):
@@ -971,20 +1014,12 @@ def cat_preview(db, token, photo_id):
         raise ValueError("device blocked")
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
-    row = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=? AND status='approved'",
+    row = db.execute("SELECT browse_revision FROM cat_photos WHERE photo_id=? AND status='approved'",
                      (photo_id,)).fetchone()
-    if not row:
+    path = CAT_DIR / "browse" / f"{photo_id}.{row[0]}.webp" if row and row[0] else None
+    if not path or not path.is_file():
         raise ValueError("photo")
-    path = Path(row[0])
-    if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
-        raise ValueError("photo")
-    return {"image": browse_preview_data(path, photo_id)}
-
-
-def browse_preview_data(path, photo_id):
-    """Legacy /v1/cats/preview response: WebP bytes as a data URL."""
-    asset = browse_asset(path, photo_id)
-    return webp_data(asset) if asset else ""
+    return {"image": webp_data(path)}
 
 
 def invalidate_browse(photo_id):
@@ -1031,14 +1066,9 @@ def save_import_preview(db, data):
         image = Image.open(io.BytesIO(preview_raw)).convert("RGB")
         image.thumbnail((600, 600), getattr(Image, "Resampling", Image).LANCZOS)
         image.save(thumb_path, "JPEG", quality=88, optimize=True)
-    db.execute("UPDATE cat_photos SET preview_path=NULL,thumb_path=?,reviewed_at=? WHERE photo_id=?",
-               (str(thumb_path), iso_now("microseconds"), photo_id))
-    invalidate_browse(photo_id)
-    invalidate_cover(row[0])
-    source = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=?", (photo_id,)).fetchone()
-    source = source[0] if source and source[0] else ""
-    view_asset(source, photo_id)
-    browse_asset(source, photo_id)
+    revision = versioned_asset(thumb_path, "view", photo_id)
+    db.execute("UPDATE cat_photos SET preview_path=NULL,thumb_path=?,thumb_revision=? WHERE photo_id=?",
+               (str(thumb_path), revision, photo_id))
     return {"photo_id": photo_id, "status": "preview"}
 
 
@@ -1089,12 +1119,17 @@ def save_cat_cover(db, token, cat_id, image_value):
         if image.width < 120 or image.height < 120 or image.width > 1200 or image.height > 1200:
             raise ValueError("image")
         image = image.resize((600, 600), getattr(Image, "Resampling", Image).LANCZOS)
-        (CAT_DIR / "covers").mkdir(parents=True, exist_ok=True)
-        path = CAT_DIR / "covers" / (cat_id + ".jpg")
-        image.save(path, "JPEG", quality=88, optimize=True)
+        source = io.BytesIO()
+        image.save(source, "JPEG", quality=88, optimize=True)
+        original = source.getvalue()
+        folder = CAT_DIR / "cover-sources"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{cat_id}.{hashlib.sha256(original).hexdigest()}.jpg"
+        path.write_bytes(original)
     except Exception:
         raise ValueError("image")
-    db.execute("UPDATE cats SET cover_path=? WHERE cat_id=?", (str(path), cat_id))
+    cover_revision = versioned_asset(path, "covers", cat_id)
+    db.execute("UPDATE cats SET cover_path=?,cover_revision=? WHERE cat_id=?", (str(path), cover_revision, cat_id))
     invalidate_cover(cat_id)
     return {"cat_id": cat_id, "cover": thumb_data(path)}
 
@@ -1119,46 +1154,44 @@ def toggle_cat_like(db, token, photo_id):
     return {"photo_id": photo_id, "liked": not liked, "likes": count}
 
 
-def cat_gallery(db, token, cat_id, offset=0, limit=6, revision=None):
+def cat_gallery(db, token, cat_id, before=None, limit=6, revision=None):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
     if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
         raise ValueError("cat")
-    try:
-        offset = max(0, min(int(offset), 100000))
-        limit = max(1, min(int(limit), 24))
-    except (TypeError, ValueError):
-        raise ValueError("page")
-    photo_revision = cat_photo_revisions(db, cat_id).get(cat_id, "")
-    if revision is not None and revision != photo_revision:
-        offset = 0
+    if type(limit) is not int or not 1 <= limit <= 24:
+        raise ValueError("limit")
+    db.execute("BEGIN")
+    row = db.execute("SELECT gallery_revision FROM cats WHERE cat_id=?", (cat_id,)).fetchone()
+    photo_revision = str(row[0]) if row else ""
+    if revision != photo_revision:
+        before = None
+    params = [digest, cat_id]
+    cursor = ""
+    if before is not None:
+        if not isinstance(before, str) or not re.fullmatch(r"[0-9T:+.Z-]{0,40}\|[a-f0-9]{32}", before):
+            raise ValueError("cursor")
+        params.extend(before.split("|"))
+        cursor = " AND (COALESCE(p.reviewed_at,''),p.photo_id)<(?,?)"
     total = db.execute("SELECT COUNT(*) FROM cat_photos WHERE cat_id=? AND status='approved'",
                        (cat_id,)).fetchone()[0]
     rows = db.execute(
-        "SELECT p.photo_id,p.thumb_path,p.caption,p.preview_path,p.original_path,"
-        "(SELECT COUNT(*) FROM cat_photo_likes l WHERE l.photo_id=p.photo_id) AS likes,"
-        "EXISTS(SELECT 1 FROM cat_photo_likes l WHERE l.photo_id=p.photo_id AND l.device_hash=?) AS liked "
-        "FROM cat_photos p WHERE p.cat_id=? AND p.status='approved' "
-        "ORDER BY likes DESC,p.reviewed_at DESC,p.photo_id DESC LIMIT ? OFFSET ?",
-        (digest, cat_id, limit, offset)).fetchall()
+        "SELECT p.photo_id,p.caption,p.thumb_revision,p.browse_revision,COALESCE(p.reviewed_at,''),"
+        "(SELECT COUNT(*) FROM cat_photo_likes l WHERE l.photo_id=p.photo_id),"
+        "EXISTS(SELECT 1 FROM cat_photo_likes l WHERE l.photo_id=p.photo_id AND l.device_hash=?) "
+        "FROM cat_photos p WHERE p.cat_id=? AND p.status='approved'" + cursor +
+        " ORDER BY COALESCE(p.reviewed_at,'') DESC,p.photo_id DESC LIMIT ?", (*params, limit + 1)).fetchall()
     note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
-    next_offset = offset + len(rows) if offset + len(rows) < total else None
-    photos = []
-    for row in rows:
-        photo_id = row[0]
-        source = row[4] or row[3]
-        view_asset(source, photo_id)
-        browse_asset(source, photo_id)
-        photos.append({
-            "photo_id": photo_id,
-            "thumb": media_url("view", photo_id, photo_revision),
-            "browse": media_url("browse", photo_id, photo_revision),
-            "caption": row[2], "likes": row[5], "liked": bool(row[6]),
-        })
-    return {"photos": photos,
-            "note": note[0] if note else "", "total": total, "offset": offset,
-            "next_offset": next_offset, "photo_revision": photo_revision}
+    db.commit()
+    page = rows[:limit]
+    photos = [{"photo_id": photo_id, "thumb": asset_url("view", photo_id, thumb),
+               "browse": asset_url("browse", photo_id, browse), "caption": caption,
+               "likes": likes, "liked": bool(liked)}
+              for photo_id, caption, thumb, browse, stamp, likes, liked in page]
+    return {"photos": photos, "note": note[0] if note else "", "total": total,
+            "append": before is not None, "next_cursor": f"{page[-1][4]}|{page[-1][0]}" if len(rows) > limit else None,
+            "photo_revision": photo_revision}
 
 
 def save_note_revision(db, token, cat_id, cat_name, text):
@@ -1201,6 +1234,23 @@ def save_appeal(db, token, target_type, target_id, reason_type, detail="", conta
                "device_hash,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                (ticket, target_type, target_id, reason_type, detail, contact, digest, "pending", iso_now()))
     return {"ticket": ticket, "status": "pending"}
+
+
+def cancel_appeal(db, token, ticket):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(ticket, str) or not re.fullmatch(r"[A-F0-9]{16}", ticket):
+        raise ValueError("ticket")
+    row = db.execute("SELECT status FROM appeals WHERE appeal_id=? AND device_hash=?",
+                     (ticket, digest)).fetchone()
+    if not row:
+        raise ValueError("not found")
+    if row[0] != "pending":
+        raise ValueError("processed")
+    db.execute("DELETE FROM appeals WHERE appeal_id=? AND device_hash=? AND status='pending'",
+               (ticket, digest))
+    return {"accepted": True, "cancelled": True}
 
 
 def next_review(db, token):
@@ -1248,6 +1298,14 @@ def vote_review(db, token, task_id, vote):
                       "FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
     if not task or task[0] != "pending":
         raise ValueError("task closed")
+    assets = None
+    if task[6] == "photo" and task[1] + (vote == "yes") >= 4:
+        photo = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=?", (task[5],)).fetchone()
+        if photo:
+            assets = photo_assets(photo[0], task[5], private=True)
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute("SELECT 1 FROM review_tasks WHERE task_id=? AND status='pending'", (task_id,)).fetchone():
+        raise ValueError("task closed")
     try:
         db.execute("INSERT INTO review_votes(task_id,device_hash,vote,created_at) VALUES(?,?,?,?)",
                    (task_id, digest, vote, iso_now()))
@@ -1272,13 +1330,11 @@ def vote_review(db, token, task_id, vote):
             db.execute("UPDATE cat_photos SET status=?,reviewed_at=? WHERE photo_id=?",
                        (decision, iso_now(), target))
             if decision == "approved":
-                photo = db.execute("SELECT cat_id,original_path,preview_path FROM cat_photos WHERE photo_id=?",
-                                   (target,)).fetchone()
-                if photo:
-                    source = photo[1] or photo[2]
-                    view_asset(source, target)
-                    browse_asset(source, target)
-                    invalidate_cover(photo[0])
+                if assets is None:
+                    raise ValueError("派生图未就绪，请重试")
+                publish_review_assets(target, assets)
+                db.execute("UPDATE cat_photos SET thumb_revision=?,browse_revision=? WHERE photo_id=?",
+                           (*assets, target))
         elif target_type == "note":
             db.execute("UPDATE cat_note_revisions SET status=?,reviewed_at=? WHERE revision_id=?",
                        (decision, iso_now(), target))
@@ -1295,6 +1351,29 @@ def vote_review(db, token, task_id, vote):
 
 rate_lock = threading.Lock()
 rate_windows = {}
+
+
+def update_manifest():
+    if not RELEASE.is_file() or RELEASE.stat().st_size > 32768:
+        return None
+    manifest = json.loads(RELEASE.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("update manifest")
+    minimum = manifest.get("minVersionCode", 0)
+    version = manifest.get("versionCode", 0)
+    if type(minimum) is not int or type(version) is not int or not 0 <= minimum <= version:
+        raise ValueError("minimum app version")
+    if minimum and not (
+        isinstance(manifest.get("versionName"), str)
+        and matches(re.compile(r"[A-Za-z0-9.\-]{1,40}"), manifest["versionName"])
+        and isinstance(manifest.get("notes"), str) and len(manifest["notes"]) <= 4000
+        and isinstance(manifest.get("apk"), str)
+        and matches(re.compile(r"/releases/[A-Za-z0-9._-]{1,100}\.apk"), manifest["apk"])
+        and isinstance(manifest.get("sha256"), str)
+        and matches(re.compile(r"[a-fA-F0-9]{64}"), manifest["sha256"])
+    ):
+        raise ValueError("update download")
+    return manifest
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1344,14 +1423,26 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(401, {"error": "请登录管理后台"}, headers=(("WWW-Authenticate", 'Basic realm="NYNU"'),))
         return False
 
+    def app_version_allowed(self, route):
+        if not route.startswith("/v1/") or route in ("/v1/update", "/v1/admin/import", "/v1/admin/preview"):
+            return True
+        manifest = update_manifest() or {}
+        minimum = manifest.get("minVersionCode", 0)
+        supplied = self.headers.get("X-NYNU-Version", "")
+        if not minimum or (re.fullmatch(r"[0-9]{1,10}", supplied) and int(supplied) >= minimum):
+            return True
+        self.reply(426, {"error": "upgrade_required", "minVersionCode": minimum})
+        return False
+
     def do_GET(self):
         path = urlsplit(self.path)
         try:
             if path.path == "/v1/update":
                 if self.limited(60): return self.error(429)
-                if not RELEASE.is_file() or RELEASE.stat().st_size > 32768: return self.error(404)
-                return self.reply(200, json.loads(RELEASE.read_text(encoding="utf-8")))
+                manifest = update_manifest()
+                return self.reply(200, manifest) if manifest is not None else self.error(404)
             if path.path == "/v1/rules":
+                if not self.app_version_allowed(path.path): return
                 if self.limited(60): return self.error(429)
                 term = parse_qs(path.query).get("term", [""])[0]
                 if not matches(TERM, term): return self.error()
@@ -1397,14 +1488,16 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if route not in ("/v1/stats", "/v1/feedback", "/v1/suggestions", "/admin/review", "/admin/device",
                              "/v1/device", "/v1/cats/photos", "/v1/cats/gallery", "/v1/cats/note",
-                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover"):
+                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel"):
                 return self.error(404)
+            if not self.app_version_allowed(route): return
             quota = {"/admin/review": 120, "/v1/suggestions": 24, "/v1/cats/photos": 12,
                      "/v1/cats/note": 30, "/v1/cats/catalog": 120, "/v1/cats/updates": 120,
                      "/v1/cats/photo": 240, "/v1/cats/preview": 240, "/v1/cats/gallery": 60,
                      "/v1/cats/photo/delete": 60, "/v1/cats/like": 120, "/v1/appeals": 24,
                      "/v1/review/vote": 120, "/v1/admin/import": 2000, "/v1/admin/preview": 2000,
-                     "/v1/admin/cover": 240}.get(route, 40)
+                     "/v1/admin/cover": 240, "/v1/cats/ranking": 120, "/v1/cats/vote": 60,
+                     "/v1/suggestions/cancel": 24, "/v1/appeals/cancel": 24}.get(route, 40)
             if not RATE_LIMIT_DISABLED and self.limited(quota): return self.error(429)
             size = int(self.headers.get("Content-Length", "0"))
             max_size = 7 * 1024 * 1024 if route in ("/v1/cats/photos", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover") else 24000
@@ -1451,7 +1544,7 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     result = save_cat_photo(db, data.get("token"), data.get("cat_id", ""),
                                             data.get("cat_name", ""), data.get("image", ""),
-                                            data.get("caption", ""))
+                                            data.get("caption", ""), data.get("raw") is True)
                 return self.reply(202, result)
             if route == "/v1/admin/import":
                 if not self.authorized(): return
@@ -1474,7 +1567,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data, dict): return self.error()
                 with database() as db:
                     result = cat_gallery(db, data.get("token"), data.get("cat_id", ""),
-                                         data.get("offset", 0), data.get("limit", 6), data.get("revision"))
+                                         data.get("before"), data.get("limit", 6), data.get("revision"))
                 return self.reply(200, result)
             if route == "/v1/cats/catalog":
                 if not isinstance(data, dict): return self.error()
@@ -1488,10 +1581,22 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     result = cat_catalog(db, data.get("token"), cover_ids=cover_ids)
                 return self.reply(200, result)
+            if route == "/v1/cats/ranking":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cat_ranking(db, data.get("token"))
+                return self.reply(200, result)
+            if route == "/v1/cats/vote":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cat_vote(db, data.get("token"), data.get("cat_id", ""),
+                                      data.get("cat_name", ""), data.get("votes", 1),
+                                      data.get("cancel") is True)
+                return self.reply(200, result)
             if route == "/v1/cats/updates":
                 if not isinstance(data, dict): return self.error()
                 with database() as db:
-                    result = cat_updates(db, data.get("token"), data.get("known", {}))
+                    result = cat_updates(db, data.get("token"), data.get("known", {}), data.get("version"))
                 return self.reply(200, result)
             if route == "/v1/cats/photo":
                 if not isinstance(data, dict): return self.error()
@@ -1526,6 +1631,11 @@ class Handler(BaseHTTPRequestHandler):
                                          data.get("target_id", ""), data.get("reason_type", ""),
                                          data.get("detail", ""), data.get("contact", ""))
                 return self.reply(202, result)
+            if route == "/v1/appeals/cancel":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cancel_appeal(db, data.get("token"), data.get("ticket", ""))
+                return self.reply(200, result)
             if route == "/v1/review/next":
                 if not isinstance(data, dict): return self.error()
                 with database() as db:
@@ -1544,6 +1654,11 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     save_suggestion(db, data)
                 return self.reply(202, {"accepted": True})
+            if route == "/v1/suggestions/cancel":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cancel_suggestion(db, data)
+                return self.reply(200, result)
             with database() as db:
                 if not isinstance(data, dict) or data.keys() != {"term", "course", "method"}:
                     return self.error()
@@ -1552,6 +1667,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error()
                 db.execute("INSERT OR IGNORE INTO feedback(term,course,method) VALUES (?,?,?)", (term,course,method))
             self.reply(202, {"accepted": True})
+        except sqlite3.OperationalError as error:
+            if (getattr(error, "sqlite_errorcode", 0) & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                print("database busy", route, flush=True)
+                return self.error(503)
+            raise
         except (ValueError, KeyError, OSError, sqlite3.Error):
             self.error()
 
@@ -1559,17 +1679,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     if len(ADMIN) < 16 or not os.environ.get("NYNU_ORIGIN", "").startswith("https://"):
         raise SystemExit("设置至少 16 位 NYNU_ADMIN_PASSWORD 和 HTTPS NYNU_ORIGIN")
-    with database() as db:
-        db.executescript(SCHEMA)
-        try:
-            db.execute("ALTER TABLE cat_photos ADD COLUMN preview_path TEXT")
-        except sqlite3.OperationalError:
-            pass
-        try:
-            db.execute("ALTER TABLE cats ADD COLUMN cover_path TEXT")
-        except sqlite3.OperationalError:
-            pass
-        purge_beta_versions(db)
+    from migrate import require_schema
+    require_schema()
     with ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("NYNU_PORT", "8781"))), Handler) as server:
         server.serve_forever()
 

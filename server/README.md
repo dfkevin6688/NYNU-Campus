@@ -163,17 +163,18 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 把签名 APK 放到：
 
 ```text
-/var/www/nynu-campus-beta/nynu-campus-0.4-40.apk
+/var/www/nynu-campus-beta/nynu-campus-0.5-44.apk
 ```
 
 生成清单 `/var/lib/nynu-campus/update.json`：
 
 ```json
 {
-  "versionCode": 40,
-  "versionName": "0.4",
+  "versionCode": 44,
+  "minVersionCode": 44,
+  "versionName": "0.5",
   "notes": "本次更新说明",
-  "apk": "/releases/nynu-campus-0.4-40.apk",
+  "apk": "/releases/nynu-campus-0.5-44.apk",
   "sha256": "APK 的 64 位 SHA-256"
 }
 ```
@@ -181,7 +182,7 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 然后：
 
 ```bash
-sudo chmod 644 /var/www/nynu-campus-beta/nynu-campus-0.4-40.apk \
+sudo chmod 644 /var/www/nynu-campus-beta/nynu-campus-0.5-44.apk \
   /var/lib/nynu-campus/update.json
 sudo systemctl restart nynu-campus
 ```
@@ -190,7 +191,7 @@ sudo systemctl restart nynu-campus
 
 ```bash
 curl https://cat.example.com/nynu/v1/update
-curl -I https://cat.example.com/nynu/releases/nynu-campus-0.4-40.apk
+curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5-44.apk
 ```
 
 App 请求 `/v1/update` 时会自动拼上 `/nynu`，所以清单里写 `/releases/...` 即可。
@@ -265,3 +266,19 @@ curl -sS https://cat.example.com/nynu/v1/update
 - `413`：Nginx `client_max_body_size` 太小
 - App 提示未配置服务：构建时漏了 `-PnynuServiceOrigin=...`
 - 后台 401：Basic 密码错误或 `/etc/nynu-campus.conf` 未生效
+
+
+## 0.5 断代升级
+
+先在隔离目录恢复同一时点备份的数据库和媒体，核对 `PRAGMA quick_check`、抽样 WebP 和 OTA APK 的 SHA-256。
+部署时保留上一版服务端、Nginx 配置、旧媒体和 APK 供回滚。切换前暂停写入，按服务的 `EnvironmentFile`
+以服务账号运行 `migrate.py` 和 `warm_caches.py --browse`。所有正式 APK 要使用原发布签名，
+并先用 0.4.2 做覆盖安装验证。
+
+新版 Nginx 静态映射、Gunicorn 和 APK 就绪后，在同一发布窗口原子替换 `update.json`，将
+`minVersionCode` 设为 44。0.4.2 可从「我的 → 检查更新」下载安装，新版业务 API 对旧版或缺失版本头返回
+`426 upgrade_required`。更新检查、APK、静态派生图、管理后台和使用管理员身份验证的导入工具仍可访问。
+回滚时还原上一版清单、服务端和 Nginx 映射。在兼容的追加式迁移上直接回滚代码，避免覆盖上线后已产生的数据。
+
+相册和目录检查的请求耗时、426、429、503 记录在服务日志。版本化图片的 404 计数可从
+`/var/log/nginx/nynu-media-errors.log` 统计。备份和运维日志均不应记录账号凭据。

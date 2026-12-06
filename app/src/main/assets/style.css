@@ -2417,3 +2417,36 @@ body.card-dragging { overflow:hidden; overscroll-behavior:none; }
 .cat-detail-photo.cat-image-button {
   background: transparent;
 }
+
+/* 咪咪排行榜 */
+.cat-ranking-body { height: min(54vh, 520px); overflow-y: auto; overscroll-behavior: contain; }
+.cat-rank-summary { display: grid; gap: 3px; padding: 10px 12px; border-radius: 14px; background: var(--soft); margin-bottom: 8px; }
+.cat-rank-summary strong { font-size: 14px; color: var(--accent); }
+.cat-rank-summary span { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.cat-rank-list { display: grid; }
+.cat-rank-row { display: grid; grid-template-columns: 22px 42px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
+.cat-rank-row:last-child { border-bottom: 0; }
+.cat-rank-no { text-align: center; font-size: 13px; font-weight: 700; color: var(--muted); }
+.cat-rank-top .cat-rank-no { color: var(--accent); }
+.cat-rank-photo { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; display: block; }
+.cat-rank-photo.cat-letter { display: grid; place-items: center; background: var(--soft); color: var(--muted); }
+.cat-rank-main { display: grid; gap: 2px; min-width: 0; }
+.cat-rank-main strong { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cat-rank-main small { font-size: 12px; color: var(--muted); }
+.cat-rank-vote { min-height: 34px; padding: 5px 10px; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; }
+.cat-rank-vote:disabled { opacity: .45; }
+.cat-rank-vote.voted { background: var(--soft); color: var(--muted); opacity: 1; }
+.cat-rank-vote.cancel { background: var(--soft); color: var(--accent); }
+.cat-rank-loading, .cat-rank-empty { margin: 12px 0; font-size: 13px; color: var(--muted); text-align: center; }
+
+.cat-photo-tools { flex-wrap: wrap; }
+.cat-detail-vote { margin-left: auto; }
+.cat-detail-vote.cancel { color: var(--muted); }
+
+.cat-rank-vote.voting, .cat-detail-vote.voting { animation: cat-vote-pop .18s ease-out; }
+@keyframes cat-vote-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(.88); }
+  75% { transform: scale(1.04); }
+  100% { transform: scale(1); }
+}

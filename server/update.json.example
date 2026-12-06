@@ -1,7 +1,8 @@
 {
-  "versionCode": 40,
-  "versionName": "0.4",
-  "notes": "南师一览 v0.4",
-  "apk": "/releases/nynu-campus-0.4-40.apk",
+  "versionCode": 44,
+  "minVersionCode": 44,
+  "versionName": "0.5",
+  "notes": "南师一览 v0.5",
+  "apk": "/releases/nynu-campus-0.5-44.apk",
   "sha256": "REPLACE_WITH_64_HEX_SHA256"
 }
