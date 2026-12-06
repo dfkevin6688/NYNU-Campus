@@ -7,9 +7,10 @@
 
 ```text
 server/
-├── campus_service.py           API、相册、公审、后台、OTA
+├── campus_service.py           API、相册、公审、纠错、后台、OTA
 ├── wsgi.py                     Gunicorn/WSGI 适配层
 ├── gunicorn.conf.py            Gunicorn 多进程配置
+├── migrate.py                  数据库初始化和结构检查
 ├── promote_device.py           设备提权 CLI
 ├── warm_caches.py              从原图预生成 360px/1080px WebP
 ├── requirements.txt            Python 依赖（Pillow、Gunicorn）
@@ -117,14 +118,39 @@ https://cat.example.com/nynu/admin/devices
 
 使用 `NYNU_ADMIN_PASSWORD` 登录。App 端没有自助提权入口。
 
+后台还有：
+
+```text
+/nynu/admin/reviews   公审历史
+/nynu/admin/appeals   纠错记录（待公审的纠错可撤销）
+/nynu/admin/changes   猫档案变更记录
+```
+
 ## 空服务的初始状态
 
 新服务器没有猫、照片和公审数据，服务启动后数据库会自动建表。
 
 - 用户可以在 App 里上传照片，进入公审
-- 管理员可在后台提权、查看公审历史
+- 管理员可在后台提权、查看公审历史、纠错记录和变更记录
 - 猫咪目录来自 App 内置的 seed，服务器只合并已有数据
 - 如果要批量导入，使用受 Basic Auth 保护的 `/v1/admin/import` 和 `/v1/admin/preview`
+
+## 纠错与自动修改
+
+照片、介绍修改和信息纠错都会生成公审任务。信息纠错可以附带：
+
+```text
+suggest_name    正确猫名
+suggest_status  正确状态
+```
+
+公审通过后自动应用这些字段；照片类纠错会移除被反馈照片，并在它是封面时自动切换到下一张可用照片。每次自动修改都会写入 `cat_change_log`，管理员在后台「变更记录」查看：
+
+```text
+cat_id / field / old_value / new_value / source / actor / created_at
+```
+
+后台「纠错记录」可以撤销 pending 纠错；撤销会删除对应公审任务和投票，但保留纠错历史状态。
 
 ## 数据目录
 
@@ -148,6 +174,8 @@ sudo chmod 755 /var/lib/nynu-campus /var/lib/nynu-campus/cats
 sudo chmod 755 /var/lib/nynu-campus/cats/view \
   /var/lib/nynu-campus/cats/browse /var/lib/nynu-campus/cats/covers
 ```
+
+如果 systemd 使用 `DynamicUser=yes`，数据目录 UID 会动态分配，不能写死 `nynu`。执行迁移、预热或手工 SQL 时，按 `/etc/nynu-campus.conf` 以服务实际身份运行，避免生成 root 所有的 SQLite/WAL 文件。
 
 ## 图片规则
 
@@ -217,6 +245,28 @@ sudo -u nynu /opt/nynu-campus/venv313/bin/python   /opt/nynu-campus/warm_caches.
 /var/lib/nynu-campus/cats/browse/
 ```
 
+## 已有数据库升级到 0.5
+
+全新部署会按当前 `SCHEMA` 自动建表。若数据库来自 0.5 之前，需要补上纠错建议字段和变更记录表：
+
+```sql
+ALTER TABLE appeals ADD COLUMN suggest_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE appeals ADD COLUMN suggest_status TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS cat_change_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cat_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+```
+
+执行前先停服务并备份 `service.sqlite3`。执行后启动服务，后台「纠错记录」和「变更记录」才会有完整数据。
+
 ## 更新服务端
 
 ```bash
@@ -276,7 +326,7 @@ curl -sS https://cat.example.com/nynu/v1/update
 并先用 0.4.2 做覆盖安装验证。
 
 新版 Nginx 静态映射、Gunicorn 和 APK 就绪后，在同一发布窗口原子替换 `update.json`，将
-`minVersionCode` 设为 44。0.4.2 可从「我的 → 检查更新」下载安装，新版业务 API 对旧版或缺失版本头返回
+`minVersionCode` 设为 44。0.4.2 及更早版本需要通过「我的 → 检查更新」升级；新版业务 API 对旧版或缺失版本头返回
 `426 upgrade_required`。更新检查、APK、静态派生图、管理后台和使用管理员身份验证的导入工具仍可访问。
 回滚时还原上一版清单、服务端和 Nginx 映射。在兼容的追加式迁移上直接回滚代码，避免覆盖上线后已产生的数据。
 
