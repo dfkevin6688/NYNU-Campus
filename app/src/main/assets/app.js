@@ -1761,8 +1761,8 @@ function ujingEntry() {
 
 function dryerEntry() {
   if (!nativeApp || typeof window.CampusAccount?.openAlipay !== "function") return "";
-  return todayUtilityCard("吹风机", "scan", '<p class="today-mini-empty">用支付宝扫一扫实体二维码</p>',
-    "dryer-scan", "打开支付宝扫一扫", "", "dryer");
+  return todayUtilityCard("吹风机", "scan", '<p class="today-mini-empty">用支付宝扫一扫</p>',
+    "dryer-scan", "扫一扫", "", "dryer");
 }
 
 function openDryerScanner() {
