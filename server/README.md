@@ -56,7 +56,8 @@ sudo DOMAIN=cat.example.com \
 5. 安装 Gunicorn systemd 服务
 6. 生成 `/etc/nynu-campus.conf`
 7. 写入 Nginx 配置并重载
-8. 启动 `nynu-campus`
+8. 移除 Ubuntu 默认站点，避免 IPv6/未知 Host 落到默认 404
+9. 启动 `nynu-campus`
 
 首次运行如果没传密码，会在终端打印一次随机管理员密码，请立刻保存。
 

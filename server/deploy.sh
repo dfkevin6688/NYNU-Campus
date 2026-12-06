@@ -100,6 +100,9 @@ fi
 
 sed -e "s/__DOMAIN__/$DOMAIN/g" -e "s/__PORT__/$PORT/g" \
   "$SCRIPT_DIR/nginx.conf" > /etc/nginx/conf.d/nynu-campus.conf
+# This is a dedicated virtual host; remove the distro default site so IPv6
+# and unknown Host requests cannot fall through to the stock 404 page.
+rm -f /etc/nginx/sites-enabled/default
 nginx -t
 chown -R nynu:nynu "$DATA"
 chmod 755 "$DATA" "$DATA/cats" "$DATA/cats/view" "$DATA/cats/browse" "$DATA/cats/covers"
