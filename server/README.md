@@ -245,27 +245,16 @@ sudo -u nynu /opt/nynu-campus/venv313/bin/python   /opt/nynu-campus/warm_caches.
 /var/lib/nynu-campus/cats/browse/
 ```
 
-## 已有数据库升级到 0.5
+## 数据库
 
-全新部署会按当前 `SCHEMA` 自动建表。若数据库来自 0.5 之前，需要补上纠错建议字段和变更记录表：
+全新部署由 `migrate.py` 和当前 `SCHEMA` 自动创建 0.5 所需的数据表，包括纠错建议字段和 `cat_change_log`，不需要手工执行 SQL。
 
-```sql
-ALTER TABLE appeals ADD COLUMN suggest_name TEXT NOT NULL DEFAULT '';
-ALTER TABLE appeals ADD COLUMN suggest_status TEXT NOT NULL DEFAULT '';
+初始化或检查结构：
 
-CREATE TABLE IF NOT EXISTS cat_change_log (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    cat_id TEXT NOT NULL,
-    field TEXT NOT NULL,
-    old_value TEXT NOT NULL DEFAULT '',
-    new_value TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL DEFAULT '',
-    actor TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
+```bash
+sudo -u nynu /opt/nynu-campus/venv313/bin/python \
+  /opt/nynu-campus/migrate.py
 ```
-
-执行前先停服务并备份 `service.sqlite3`。执行后启动服务，后台「纠错记录」和「变更记录」才会有完整数据。
 
 ## 更新服务端
 
@@ -318,17 +307,28 @@ curl -sS https://cat.example.com/nynu/v1/update
 - 后台 401：Basic 密码错误或 `/etc/nynu-campus.conf` 未生效
 
 
-## 0.5 断代升级
+## 0.5 发布
 
-先在隔离目录恢复同一时点备份的数据库和媒体，核对 `PRAGMA quick_check`、抽样 WebP 和 OTA APK 的 SHA-256。
-部署时保留上一版服务端、Nginx 配置、旧媒体和 APK 供回滚。切换前暂停写入，按服务的 `EnvironmentFile`
-以服务账号运行 `migrate.py` 和 `warm_caches.py --browse`。所有正式 APK 要使用原发布签名，
-并先用 0.4.2 做覆盖安装验证。
+当前发布版本固定为：
 
-新版 Nginx 静态映射、Gunicorn 和 APK 就绪后，在同一发布窗口原子替换 `update.json`，将
-`minVersionCode` 设为 44。0.4.2 及更早版本需要通过「我的 → 检查更新」升级；新版业务 API 对旧版或缺失版本头返回
-`426 upgrade_required`。更新检查、APK、静态派生图、管理后台和使用管理员身份验证的导入工具仍可访问。
-回滚时还原上一版清单、服务端和 Nginx 映射。在兼容的追加式迁移上直接回滚代码，避免覆盖上线后已产生的数据。
+```text
+versionCode: 44
+versionName: 0.5
+minVersionCode: 44
+```
+
+APK 放到：
+
+```text
+/var/www/nynu-campus-beta/nynu-campus-0.5-44.apk
+```
+
+`update.json` 的 `sha256` 必须与新 APK 一致。发布后检查：
+
+```bash
+curl -sS https://cat.example.com/nynu/v1/update
+curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5-44.apk
+```
 
 相册和目录检查的请求耗时、426、429、503 记录在服务日志。版本化图片的 404 计数可从
 `/var/log/nginx/nynu-media-errors.log` 统计。备份和运维日志均不应记录账号凭据。
