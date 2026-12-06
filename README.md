@@ -65,6 +65,12 @@ sudo DOMAIN=cat.example.com bash deploy.sh
   <img src="docs/images/tasks-demo.png" alt="待办：查看同步到的作业" width="235">
 </p>
 
+<p>
+  <img src="docs/images/cats-list-demo.png" alt="咪咪：校园猫档案列表" width="235">
+  <img src="docs/images/cats-detail-demo.png" alt="咪咪：猫咪详情、照片墙和关注" width="235">
+  <img src="docs/images/cats-viewer-demo.png" alt="咪咪：大图浏览、点赞和查看原图" width="235">
+</p>
+
 ## 版本与兼容性
 
 当前版本：**0.4**（Android 版本号 `versionCode 40`）。上一个公开版本是 **0.3.3**（`versionCode 35`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
