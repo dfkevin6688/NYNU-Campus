@@ -1,0 +1,230 @@
+# 空服务器部署指南
+
+这是「南师一览」的自托管服务端模板，适用于一台全新的 Ubuntu 服务器。  
+部署完成后，任何人都可以自己构建 APK，并把服务地址指向自己的服务器。
+
+## 目录
+
+```text
+server/
+├── campus_service.py           API、相册、公审、后台、OTA
+├── promote_device.py           设备提权 CLI
+├── requirements.txt             Python 依赖（Pillow）
+├── deploy.sh                   一键初始化脚本
+├── nginx.conf                  Nginx 反向代理模板
+├── nynu-campus.service         systemd 服务
+├── nynu-campus.conf.example    环境变量示例
+└── update.json.example         OTA 清单示例
+```
+
+## 服务器要求
+
+- Ubuntu 22.04 / 24.04（其他使用 systemd + Nginx 的 Linux 也可）
+- 1 核 1 GB 内存起步，照片多时建议 2 GB
+- 一个已解析到服务器 IP 的域名
+- 开放 80/443，Python 端口只监听 127.0.0.1
+- 需要 HTTPS；App 只接受 HTTPS 服务地址
+
+## 一键部署
+
+把仓库上传到服务器后：
+
+```bash
+cd NYNU-Campus/server
+sudo DOMAIN=cat.example.com bash deploy.sh
+```
+
+想指定管理员密码：
+
+```bash
+sudo DOMAIN=cat.example.com \
+  NYNU_ADMIN_PASSWORD='至少16位随机字符' \
+  bash deploy.sh
+```
+
+脚本会：
+
+1. 安装 Python、Nginx、Pillow 等依赖
+2. 创建系统用户 `nynu`
+3. 创建 `/opt/nynu-campus` 和 `/var/lib/nynu-campus`
+4. 安装 systemd 服务
+5. 生成 `/etc/nynu-campus.conf`
+6. 写入 Nginx 配置并重载
+7. 启动 `nynu-campus`
+
+首次运行如果没传密码，会在终端打印一次随机管理员密码，请立刻保存。
+
+## 配置 HTTPS
+
+先确保域名 DNS 已指向服务器，然后：
+
+```bash
+sudo apt-get install -y certbot python3-certbot-nginx
+sudo certbot --nginx -d cat.example.com
+```
+
+证书完成后，确认：
+
+```text
+NYNU_ORIGIN=https://cat.example.com/nynu
+```
+
+如果域名或协议变了，编辑：
+
+```bash
+sudo nano /etc/nynu-campus.conf
+sudo systemctl restart nynu-campus
+```
+
+## 配置 App
+
+构建时把服务地址指向自己的域名：
+
+```bash
+./gradlew assembleRelease \
+  -PnynuServiceOrigin=https://cat.example.com/nynu
+```
+
+Debug 用：
+
+```bash
+./gradlew assembleDebug \
+  -PnynuServiceOrigin=https://cat.example.com/nynu
+```
+
+Debug 包名是 `cn.nynu.campusdemo.test`，正式包是 `cn.nynu.campusdemo`，两者设备码相互独立。
+
+## 第一次设置管理员
+
+1. 安装 App，进入「咪咪」或「我的」，复制设备码（如 `ABC-234`）
+2. 在服务器执行：
+
+```bash
+sudo -u nynu /opt/nynu-campus/venv/bin/python \
+  /opt/nynu-campus/promote_device.py promote ABC-234 --role admin
+```
+
+设备管理后台：
+
+```text
+https://cat.example.com/nynu/admin/devices
+```
+
+使用 `NYNU_ADMIN_PASSWORD` 登录。App 端没有自助提权入口。
+
+## 空服务的初始状态
+
+新服务器没有猫、照片和公审数据，服务启动后数据库会自动建表。
+
+- 用户可以在 App 里上传照片，进入公审
+- 管理员可在后台提权、查看公审历史
+- 猫咪目录来自 App 内置的 seed，服务器只合并已有数据
+- 如果要批量导入，使用受 Basic Auth 保护的 `/v1/admin/import` 和 `/v1/admin/preview`
+
+## 数据目录
+
+```text
+/var/lib/nynu-campus/
+├── service.sqlite3
+├── update.json
+└── cats/
+    ├── original/     原图
+    ├── preview/      1600 预览
+    ├── thumb/        600 方形缩略图
+    ├── browse/       1080 浏览图
+    └── covers/       猫咪自定义封面
+```
+
+这些目录必须归 `nynu` 用户所有：
+
+```bash
+sudo chown -R nynu:nynu /var/lib/nynu-campus
+sudo chmod 700 /var/lib/nynu-campus
+```
+
+## OTA 发布
+
+把签名 APK 放到：
+
+```text
+/var/www/nynu-campus-beta/nynu-campus-0.4-40.apk
+```
+
+生成清单 `/var/lib/nynu-campus/update.json`：
+
+```json
+{
+  "versionCode": 40,
+  "versionName": "0.4",
+  "notes": "本次更新说明",
+  "apk": "/releases/nynu-campus-0.4-40.apk",
+  "sha256": "APK 的 64 位 SHA-256"
+}
+```
+
+然后：
+
+```bash
+sudo chmod 644 /var/www/nynu-campus-beta/nynu-campus-0.4-40.apk \
+  /var/lib/nynu-campus/update.json
+sudo systemctl restart nynu-campus
+```
+
+验证：
+
+```bash
+curl https://cat.example.com/nynu/v1/update
+curl -I https://cat.example.com/nynu/releases/nynu-campus-0.4-40.apk
+```
+
+App 请求 `/v1/update` 时会自动拼上 `/nynu`，所以清单里写 `/releases/...` 即可。
+
+## 更新服务端
+
+```bash
+# 在仓库的新版本目录
+sudo install -m 644 server/campus_service.py /opt/nynu-campus/campus_service.py
+sudo install -m 644 server/promote_device.py /opt/nynu-campus/promote_device.py
+sudo /opt/nynu-campus/venv/bin/pip install -q -r server/requirements.txt
+sudo systemctl restart nynu-campus
+```
+
+服务端升级不会清空数据库和照片。
+
+## 备份
+
+```bash
+sudo tar -czf /root/nynu-backup-$(date +%F).tar.gz /var/lib/nynu-campus
+```
+
+恢复时先停服务，解压回 `/var/lib/nynu-campus`，再设置权限并启动。
+
+## 安全说明
+
+- 只通过 Nginx 暴露 80/443，Python 只监听 `127.0.0.1:8781`
+- 管理员密码至少 16 位，不要写进仓库
+- HTTPS 必须开启，否则 App 不接受服务地址
+- `/admin` 使用 Basic Auth，生产环境建议再加一层访问控制或 VPN
+- 定期备份 SQLite 和 `cats/` 媒体目录
+
+## 接口文档
+
+完整接口、数据表、文件目录和公审/点赞/绑定逻辑见：
+
+[猫咪功能实现文档](../猫咪功能实现文档.md)
+
+## 排查
+
+```bash
+sudo systemctl status nynu-campus
+sudo journalctl -u nynu-campus -n 100 --no-pager
+sudo nginx -t
+curl -sS https://cat.example.com/nynu/v1/update
+```
+
+常见问题：
+
+- `502 Bad Gateway`：Python 服务没起，先看 `systemctl status`
+- `413`：Nginx `client_max_body_size` 太小
+- App 提示未配置服务：构建时漏了 `-PnynuServiceOrigin=...`
+- 后台 401：Basic 密码错误或 `/etc/nynu-campus.conf` 未生效

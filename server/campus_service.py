@@ -1,0 +1,1485 @@
+"""Optional statistics, assessment feedback and app suggestions service. Bind only behind your HTTPS proxy."""
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+from html import escape
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+from socketserver import ThreadingMixIn
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
+
+DB = os.environ.get("NYNU_DB", "nynu-service.sqlite3")
+ADMIN = os.environ.get("NYNU_ADMIN_PASSWORD", "")
+RELEASE = Path(os.environ.get("NYNU_UPDATE_MANIFEST", "update.json"))
+CAT_DIR = Path(os.environ.get("NYNU_CAT_DIR", "/var/lib/nynu-campus/cats"))
+DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+BEIJING = timezone(timedelta(hours=8))
+MODULES = frozenset({"home", "grid", "tasks", "profile", "grades", "exams", "power", "library", "water", "ujing", "trajectory", "curriculum", "cats", "sportsGrades"})
+ENDPOINTS = frozenset({"account", "grades", "chaoxing", "school-cookie", "learning-cookie"})
+COUNTS = {"open": {"app"}, "module": MODULES, "login_ok": ENDPOINTS,
+          "login_fail": ENDPOINTS, "sync_ok": ENDPOINTS, "sync_fail": ENDPOINTS}
+COURSE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+TERM = re.compile(r"20\d{2}-[12]")
+VERSION = re.compile(r"\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.]{1,32})?")
+SUGGESTION_TYPES = {"feature": "新增功能", "improvement": "改进建议", "issue": "问题反馈"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS suggestions (
+    id TEXT PRIMARY KEY, received TEXT NOT NULL, category TEXT NOT NULL, message TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS batches (
+    id TEXT PRIMARY KEY, received TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activity (
+    day TEXT NOT NULL, install TEXT NOT NULL, version TEXT NOT NULL,
+    event TEXT NOT NULL, target TEXT NOT NULL, n INTEGER NOT NULL,
+    PRIMARY KEY (day, install, version, event, target)
+);
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY, term TEXT NOT NULL, course TEXT NOT NULL, method TEXT NOT NULL,
+    UNIQUE(term,course,method)
+);
+CREATE TABLE IF NOT EXISTS rules (
+    term TEXT NOT NULL, course TEXT NOT NULL, method TEXT NOT NULL,
+    PRIMARY KEY(term,course)
+);
+CREATE TABLE IF NOT EXISTS devices (
+    device_hash TEXT PRIMARY KEY,
+    device_code TEXT UNIQUE NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    status TEXT NOT NULL DEFAULT 'active',
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cats (
+    cat_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    cover_path TEXT
+);
+CREATE TABLE IF NOT EXISTS cat_photos (
+    photo_id TEXT PRIMARY KEY,
+    cat_id TEXT NOT NULL,
+    device_hash TEXT NOT NULL,
+    original_path TEXT NOT NULL,
+    thumb_path TEXT NOT NULL,
+    preview_path TEXT,
+    caption TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS cat_photo_likes (
+    photo_id TEXT NOT NULL,
+    device_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(photo_id, device_hash)
+);
+CREATE TABLE IF NOT EXISTS review_tasks (
+    task_id TEXT PRIMARY KEY,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    claimed_cat_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    votes_for INTEGER NOT NULL DEFAULT 0,
+    votes_against INTEGER NOT NULL DEFAULT 0,
+    votes_skip INTEGER NOT NULL DEFAULT 0,
+    quorum INTEGER NOT NULL DEFAULT 5,
+    created_at TEXT NOT NULL,
+    decided_at TEXT
+);
+CREATE TABLE IF NOT EXISTS review_votes (
+    task_id TEXT NOT NULL,
+    device_hash TEXT NOT NULL,
+    vote TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(task_id, device_hash)
+);
+CREATE TABLE IF NOT EXISTS cat_notes (
+    cat_id TEXT PRIMARY KEY,
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS cat_note_revisions (
+    revision_id TEXT PRIMARY KEY,
+    cat_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    device_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    reviewed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS appeals (
+    appeal_id TEXT PRIMARY KEY,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    reason_type TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    contact TEXT NOT NULL DEFAULT '',
+    device_hash TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+"""
+
+
+class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
+
+@contextmanager
+def database():
+    conn = sqlite3.connect(DB, timeout=8)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def is_uuid(value):
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(UUID(value, version=None)) == value and UUID(value).version == 4
+    except ValueError:
+        return False
+
+
+def today():
+    return datetime.now(BEIJING).date()
+
+
+def parse_day(value):
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    raise ValueError("date")
+
+
+def version_key(value):
+    """Sort semantic-ish app versions numerically, newest first."""
+    core = str(value).split("-", 1)[0]
+    return tuple(int(part) if part.isdigit() else 0 for part in re.split(r"[._]", core))
+
+
+def purge_beta_versions(db):
+    # Beta builds are internal test traffic and must not affect public statistics.
+    db.execute("DELETE FROM activity WHERE lower(version) LIKE '%beta%'")
+
+
+def saved_admin_range(cookie_header):
+    if not cookie_header:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(cookie_header)
+    except Exception:
+        return None
+    morsel = jar.get("nynu_admin_range")
+    if morsel is None:
+        return None
+    found = re.fullmatch(r"(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})", morsel.value)
+    if not found:
+        return None
+    try:
+        start, end = parse_day(found.group(1)), parse_day(found.group(2))
+    except ValueError:
+        return None
+    if not start <= end <= today() or end - start > timedelta(days=365):
+        return None
+    return start, end
+
+
+def stats(db, data):
+    if not isinstance(data, dict) or data.keys() != {"batch", "install", "version", "events"}:
+        raise ValueError("format")
+    if not is_uuid(data["batch"]) or not is_uuid(data["install"]) or not matches(VERSION, data["version"]):
+        raise ValueError("format")
+    events = data["events"]
+    if not isinstance(events, list) or not 1 <= len(events) <= 150:
+        raise ValueError("events")
+    end = today()
+    rows = []
+    for event in events:
+        if not isinstance(event, dict) or event.keys() != {"day", "event", "target", "n"}:
+            raise ValueError("event")
+        stamp = parse_day(event["day"])
+        kind, target, n = event["event"], event["target"], event["n"]
+        if not isinstance(kind, str) or not isinstance(target, str) or target not in COUNTS.get(kind, ()):
+            raise ValueError("event")
+        if not end - timedelta(days=31) <= stamp <= end or type(n) is not int or not 1 <= n <= 500:
+            raise ValueError("count")
+        if kind == "module" and target == "sportsGrades":
+            continue  # Ignore a retired module without rejecting batches from old clients.
+        rows.append((stamp.isoformat(), data["install"], data["version"], kind, target, n))
+    db.execute("DELETE FROM batches WHERE received < ?", ((end - timedelta(days=33)).isoformat(),))
+    inserted = db.execute("INSERT OR IGNORE INTO batches VALUES (?,?)", (data["batch"], end.isoformat())).rowcount
+    if inserted:
+        db.executemany("INSERT OR IGNORE INTO activity VALUES (?,?,?,?,?,0)", (row[:5] for row in rows))
+        db.executemany("""UPDATE activity SET n = n + ? WHERE day = ? AND install = ?
+            AND version = ? AND event = ? AND target = ?""", ((row[-1], *row[:5]) for row in rows))
+    return {"accepted": True, "duplicate": not bool(inserted)}
+
+
+def report(db, start, end):
+    if not start <= end <= today() or end - start > timedelta(days=365):
+        raise ValueError("range")
+    bounds = (str(start), str(end))
+    installs = db.execute("SELECT COUNT(DISTINCT install) FROM activity").fetchone()[0]
+    active = []
+    for days in (1, 7, 30):
+        active.append(db.execute("SELECT COUNT(DISTINCT install) FROM activity WHERE day BETWEEN ? AND ?",
+                                 (str(end - timedelta(days=days - 1)), str(end))).fetchone()[0])
+    trend = db.execute("""SELECT day, COUNT(DISTINCT install), SUM(CASE WHEN event = 'open' THEN n ELSE 0 END)
+           FROM activity WHERE day BETWEEN ? AND ? GROUP BY day ORDER BY day""", bounds).fetchall()
+    counts = db.execute("""SELECT event,target,SUM(n) FROM activity WHERE day BETWEEN ? AND ?
+           GROUP BY event,target ORDER BY event,SUM(n) DESC""", bounds).fetchall()
+    versions = db.execute("""SELECT version,COUNT(DISTINCT install) FROM activity WHERE day BETWEEN ? AND ?
+           GROUP BY version""", bounds).fetchall()
+    versions = [row for row in versions if "beta" not in row[0].lower()]
+    versions.sort(key=lambda row: version_key(row[0]), reverse=True)
+    rates = []
+    for endpoint in sorted(ENDPOINTS):
+        bucket = {kind: n for kind, target, n in counts if target == endpoint}
+        success, failed = bucket.get("sync_ok", 0), bucket.get("sync_fail", 0)
+        rates.append((endpoint, bucket.get("login_ok", 0), bucket.get("login_fail", 0),
+                      success, failed, f"{success / (success + failed):.1%}" if success + failed else "—"))
+    return (installs, active, trend, counts, versions, rates)
+
+
+ADMIN_CSS = """
+:root{color-scheme:light;--ink:#172745;--muted:#526581;--line:#e0e8f2;--brand:#2555a4;--wash:#edf4ff;--white:#fff}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:#f4f7fb;color:var(--ink);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+.shell{width:min(1160px,100%);margin:0 auto;padding:clamp(16px,4vw,40px)}
+.mast{display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:20px}
+.eyebrow{color:var(--brand);font-size:13px;font-weight:750;margin:0 0 4px}
+h1{font-size:clamp(26px,5vw,38px);line-height:1.15;letter-spacing:-.02em;margin:0}
+h2{font-size:18px;margin:0 0 12px}
+.sub{color:var(--muted);font-size:13px;margin:8px 0 0}
+.card,.metric{background:var(--white);border:1px solid var(--line);border-radius:16px;padding:16px;min-width:0}
+.filters{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px;align-items:end;margin-bottom:14px}
+label{display:grid;gap:5px;min-width:0;color:var(--muted);font-size:13px;font-weight:650}
+input,button,.button{font:inherit;min-width:0}
+input[type=date]{width:100%;min-height:44px;border:1px solid #c7d4e6;border-radius:9px;padding:6px 8px;background:#fff;color:var(--ink)}
+button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:7px 14px;border-radius:9px;border:1px solid transparent;font-weight:650;text-decoration:none;cursor:pointer;white-space:nowrap}
+button{background:var(--brand);color:white}
+.button,.quiet{background:var(--wash);color:var(--brand);border-color:#d9e6fa}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 6px}
+.metric:first-child{background:var(--wash);border-color:#dce8fa}
+.metric dt{font-size:13px;color:var(--muted);font-weight:650}
+.metric dd{font-size:clamp(22px,5vw,32px);font-weight:750;margin:2px 0 0;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.footnote{margin:7px 0 16px}
+.panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.wide{grid-column:1/-1}
+.suggestions td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:14rem}
+.table-scroll{overflow:auto;max-width:100%}
+table{border-collapse:collapse;width:100%;text-align:left;font-variant-numeric:tabular-nums}
+th,td{padding:9px 6px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-size:12px;white-space:nowrap;background:#f4f7fc}
+td{overflow-wrap:anywhere}
+tbody tr:last-child td{border-bottom:0}
+th:not(:first-child),td:not(:first-child){text-align:right}
+.rate-table table{min-width:475px}
+.rank{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+.rank li>div,.review-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.rank strong{font-variant-numeric:tabular-nums}
+progress{width:100%;height:7px;display:block;margin-top:5px;border:0;border-radius:10px;background:#eaf0fa;accent-color:#6b92d1}
+progress::-webkit-progress-bar{background:#eaf0fa;border-radius:10px}
+progress::-webkit-progress-value{background:#6b92d1;border-radius:10px}
+progress::-moz-progress-bar{background:#6b92d1;border-radius:10px}
+.empty{padding:12px;margin:0;border-radius:10px;background:#f4f7fc;color:var(--muted);font-size:13px}
+.review-row{padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.review-row>span{overflow-wrap:anywhere}
+.actions{display:flex;gap:6px}
+.section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap}
+.section-head h2{margin:0}
+.top-action{align-self:flex-start}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:10px}
+.chip{padding:6px 11px;border-radius:999px;border:1px solid #d9e6fa;background:#fff;color:var(--brand);text-decoration:none;font-size:13px;font-weight:650}
+.chip.active{background:var(--brand);border-color:var(--brand);color:#fff}
+.course-list{display:grid;gap:8px}
+.course-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fbfdff;flex-wrap:wrap}
+.course-item.pending{border-left:4px solid #d28a2e;background:#fffaf1}
+.course-meta{display:grid;gap:2px;min-width:0}
+.course-meta strong{font-size:15px;overflow-wrap:anywhere}
+.course-meta small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.badge{justify-self:start;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:750}
+.badge.pending{background:#fff0d8;color:#965b0a}
+.badge.approved{background:#e8f5eb;color:#24713b}
+@media(max-width:680px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.panels{grid-template-columns:minmax(0,1fr)}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters button{grid-column:1/-1}.card,.metric{padding:13px}}
+@media(max-width:350px){.filters{grid-template-columns:minmax(0,1fr)}}
+"""
+MODULE_LABELS = {"home": "今天", "grid": "课表", "tasks": "待办",
+                 "profile": "我的", "grades": "成绩", "exams": "考试", "power": "宿舍电量",
+                 "library": "图书馆", "water": "喝水", "ujing": "洗衣",
+                 "trajectory": "行为轨迹", "curriculum": "培养规划"}
+ENDPOINT_LABELS = {"account": "教务账号", "grades": "成绩",
+                   "chaoxing": "学习通", "school-cookie": "教务会话",
+                   "learning-cookie": "学习通会话"}
+
+
+def table(headers, rows, *, label=""):
+    def render(values, tag):
+        attr = ' scope="col"' if tag == "th" else ""
+        return "<tr>" + "".join(f"<{tag}{attr}>{escape(str(value))}</{tag}>" for value in values) + "</tr>"
+
+    body = "".join(render(row, "td") for row in rows)
+    if not body:
+        return '<p class="empty">所选范围内暂无数据</p>'
+    return (f'<div class="table-scroll" tabindex="0" role="region" aria-label="{escape(label)}">'
+            "<table><thead>" + render(headers, "th") + "</thead><tbody>" + body + "</tbody></table></div>")
+
+
+def save_suggestion(db, data):
+    if not isinstance(data, dict) or data.keys() != {"id", "category", "message"}:
+        raise ValueError("format")
+    key, category, message = data["id"], data["category"], data["message"]
+    if not is_uuid(key) or not isinstance(category, str) or category not in SUGGESTION_TYPES:
+        raise ValueError("category")
+    if not isinstance(message, str) or not 1 <= len(message.strip()) <= 500:
+        raise ValueError("message")
+    message = message.strip().replace("\r\n", "\n").replace("\r", "\n")
+    db.execute("""INSERT OR IGNORE INTO suggestions(id,received,category,message)
+                  VALUES (?,?,?,?)""",
+               (key, datetime.now(BEIJING).isoformat(timespec="seconds"), category, message))
+    if db.execute("SELECT category,message FROM suggestions WHERE id=?", (key,)).fetchone() != (category, message):
+        raise ValueError("submission id already used")
+
+
+def admin_document(title, subtitle, body, *, back=False):
+    action = '<a class="button top-action" href="../admin">← 返回概览</a>' if back else ""
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)} · 南师一览管理</title><style>{ADMIN_CSS}</style></head><body>
+<main class="shell">
+<header class="mast"><div><p class="eyebrow">南师一览 · 管理后台</p><h1>{escape(title)}</h1>
+<p class="sub">{escape(subtitle)}</p></div>{action}</header>
+{body}</main></body></html>"""
+
+
+def section_head(title, subtitle, href, label):
+    return (f'<div class="section-head"><div><h2>{escape(title)}</h2>'
+            f'<p class="sub">{escape(subtitle)}</p></div>'
+            f'<a class="button" href="{escape(href)}">{escape(label)}</a></div>')
+
+
+def course_pending_item(key, term, course, method):
+    return f"""<div class="course-item pending">
+<div class="course-meta"><span class="badge pending">待审核</span><strong>{escape(course)}</strong>
+<small>{escape(term)} · {escape(method)}</small></div>
+<form method="post" action="../admin/review" class="actions"><input type="hidden" name="id" value="{key}">
+<input type="hidden" name="next" value="courses">
+<button name="decision" value="approve">通过</button>
+<button class="quiet" name="decision" value="reject">驳回</button></form></div>"""
+
+
+def course_rule_item(term, course, method):
+    return f"""<div class="course-item">
+<div class="course-meta"><span class="badge approved">已通过</span><strong>{escape(course)}</strong>
+<small>{escape(term)} · {escape(method)}</small></div></div>"""
+
+
+def course_list(pending, rules):
+    items = [course_pending_item(*row) for row in pending]
+    items += [course_rule_item(*row) for row in rules]
+    return f'<div class="course-list">{"".join(items)}</div>' if items else '<p class="empty">暂无课程反馈或规则</p>'
+
+
+def feedback_page(db, category=""):
+    category = category if category in SUGGESTION_TYPES else ""
+    if category:
+        total = db.execute("SELECT COUNT(*) FROM suggestions WHERE category=?", (category,)).fetchone()[0]
+        rows = db.execute("SELECT received,category,message FROM suggestions WHERE category=? "
+                          "ORDER BY received DESC, rowid DESC LIMIT 500", (category,)).fetchall()
+    else:
+        total = db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
+        rows = db.execute("SELECT received,category,message FROM suggestions "
+                          "ORDER BY received DESC, rowid DESC LIMIT 500").fetchall()
+    rows = ((received[:19].replace("T", " "), SUGGESTION_TYPES[kind], message)
+            for received, kind, message in rows)
+    chips = ['<a class="chip" href="?">全部</a>']
+    for key, label in SUGGESTION_TYPES.items():
+        active = " active" if key == category else ""
+        chips.append(f'<a class="chip{active}" href="?category={key}">{escape(label)}</a>')
+    body = (f'<section class="card wide"><div class="chips">{"".join(chips)}</div>'
+            f'<p class="sub">共 {total} 条 · 最多显示最近 500 条 · 北京时间</p>'
+            f'{table(("收到时间", "分类", "内容"), rows, label="应用功能反馈")}</section>')
+    return admin_document("进度反馈", "按分类查看用户提交的功能建议和问题", body, back=True)
+
+
+def courses_page(db):
+    pending = db.execute("SELECT id,term,course,method FROM feedback ORDER BY id DESC LIMIT 500").fetchall()
+    rules = db.execute("SELECT term,course,method FROM rules ORDER BY term DESC,course LIMIT 500").fetchall()
+    body = (f'<section class="card wide"><p class="sub">待审核 {len(pending)} 条 · 已通过 {len(rules)} 条 · '
+            f'合并为单列，按待审核优先显示</p>{course_list(pending, rules)}</section>')
+    return admin_document("课程反馈与规则", "审核待处理反馈，并查看已通过的课程考核方式", body, back=True)
+
+
+def devices_page(db, message=""):
+    rows = db.execute("SELECT device_code,role,status,first_seen,last_seen "
+                      "FROM devices ORDER BY last_seen DESC LIMIT 500").fetchall()
+    admins = db.execute("SELECT COUNT(*) FROM devices WHERE role='admin' AND status='active'").fetchone()[0]
+    items = []
+    for code, role, status, first_seen, last_seen in rows:
+        badge = "admin" if role == "admin" else ("banned" if status != "active" else "user")
+        items.append(f"""<tr>
+<td><strong>{escape(code)}</strong><br><small>{escape(role)} · {escape(status)}</small></td>
+<td>{escape((first_seen or "")[:19].replace("T", " "))}</td>
+<td>{escape((last_seen or "")[:19].replace("T", " "))}</td>
+<td><form method="post" action="../admin/device" class="actions">
+<input type="hidden" name="code" value="{escape(code)}">
+<button name="action" value="admin">admin</button>
+<button class="quiet" name="action" value="reviewer">reviewer</button>
+<button class="quiet" name="action" value="user">user</button>
+<button class="quiet" name="action" value="ban">封禁</button>
+<button class="quiet" name="action" value="unban">解封</button>
+</form></td></tr>""")
+    notice = f'<p class="sub">{escape(message)}</p>' if message else ""
+    body = f"""<section class="card wide"><p class="sub">共 {len(rows)} 台设备 · 当前 admin {admins} 台 · 最近 500 台</p>
+    {notice}<div class="table-scroll"><table><thead><tr><th>设备码</th><th>首次出现</th><th>最近出现</th><th>操作</th></tr></thead>
+    <tbody>{''.join(items) or '<tr><td colspan="4">暂无设备</td></tr>'}</tbody></table></div>
+    <p class="footnote">提权只在这里操作，App 端没有自助提权入口。admin 可以删除照片；reviewer 可以参与管理。</p></section>"""
+    return admin_document("设备与权限", "查看设备码、提升管理员、封禁异常设备。", body, back=True)
+
+
+def change_device(db, code, action):
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Z2-9]{3}-[A-Z2-9]{3}", code):
+        raise ValueError("device")
+    if action not in ("admin", "reviewer", "user", "ban", "unban"):
+        raise ValueError("action")
+    row = db.execute("SELECT role,status FROM devices WHERE device_code=?", (code,)).fetchone()
+    if not row:
+        raise ValueError("device")
+    role, status = row
+    active_admins = db.execute("SELECT COUNT(*) FROM devices WHERE role='admin' AND status='active'").fetchone()[0]
+    if action == "admin":
+        db.execute("UPDATE devices SET role='admin',status='active' WHERE device_code=?", (code,))
+    elif action == "reviewer":
+        db.execute("UPDATE devices SET role='reviewer',status='active' WHERE device_code=?", (code,))
+    elif action == "user":
+        if role == "admin" and active_admins <= 1:
+            raise ValueError("last admin")
+        db.execute("UPDATE devices SET role='user',status='active' WHERE device_code=?", (code,))
+    elif action == "ban":
+        if role == "admin" and active_admins <= 1:
+            raise ValueError("last admin")
+        db.execute("UPDATE devices SET status='blocked' WHERE device_code=?", (code,))
+    else:
+        db.execute("UPDATE devices SET status='active' WHERE device_code=?", (code,))
+    return True
+
+
+def reviews_page(db):
+    rows = db.execute(
+        "SELECT t.task_id,t.target_type,t.target_id,t.claimed_cat_id,t.status,"
+        "t.votes_for,t.votes_against,t.votes_skip,t.quorum,t.created_at,t.decided_at,"
+        "COALESCE(c.name,'') FROM review_tasks t LEFT JOIN cats c ON c.cat_id=t.claimed_cat_id "
+        "ORDER BY t.created_at DESC LIMIT 300").fetchall()
+    names = {"photo": "照片归属", "note": "介绍修改"}
+    states = {"pending": "待审", "approved": "通过", "rejected": "拒绝"}
+    items = []
+    for task_id, target_type, target_id, cat_id, state, yes, no, skip, quorum, created, decided, cat_name in rows:
+        decided_text = (decided or "")[:19].replace("T", " ")
+        items.append(f"""<tr><td><strong>{escape(names.get(target_type, target_type))}</strong><br>
+<small>{escape(cat_name or cat_id)}</small></td>
+<td><code>{escape(target_id[:10])}…</code></td><td>{escape(states.get(state, state))}</td>
+<td>{yes} / {no} / {skip}</td><td>{quorum}</td><td>{escape(decided_text or "—")}</td>
+<td>{escape((created or "")[:19].replace("T", " "))}</td></tr>""")
+    body = f"""<section class="card wide"><p class="sub">最近 300 条公审任务 · 票数顺序为 确认 / 否定 / 不确定 · 最多 5 票</p>
+    <div class="table-scroll"><table><thead><tr><th>类型 / 猫</th><th>对象</th><th>结果</th><th>票数</th><th>门槛</th><th>决定时间</th><th>创建时间</th></tr></thead>
+    <tbody>{''.join(items) or '<tr><td colspan="7">暂无公审记录</td></tr>'}</tbody></table></div></section>"""
+    return admin_document("公审历史", "查看照片归属和介绍修改的投票结果。", body, back=True)
+
+
+def dashboard(db, start, end):
+    count, (daily, weekly, monthly), trend, counts, versions, rates = report(db, start, end)
+    suggestions = db.execute(
+        "SELECT received,category,message FROM suggestions ORDER BY received DESC, rowid DESC LIMIT 6"
+    ).fetchall()
+    suggestion_total = db.execute("SELECT COUNT(*) FROM suggestions").fetchone()[0]
+    suggestion_rows = ((received[:19].replace("T", " "), SUGGESTION_TYPES[category], message)
+                       for received, category, message in suggestions)
+    pending = db.execute("SELECT id,term,course,method FROM feedback ORDER BY id DESC LIMIT 500").fetchall()
+    rules = db.execute("SELECT term,course,method FROM rules ORDER BY term DESC,course LIMIT 500").fetchall()
+    metrics = "".join(f'<div class="metric"><dt>{name}</dt><dd>{value:,}</dd></div>'
+                      for name, value in (("累计参与安装", count), ("日活安装", daily),
+                                          ("周活安装", weekly), ("月活安装", monthly)))
+    module_counts = {target: n for kind, target, n in counts if kind == "module" and target != "sportsGrades"}
+    module_counts.setdefault("water", 0)
+    module_counts.setdefault("ujing", 0)
+    module_counts.setdefault("trajectory", 0)
+    module_counts.setdefault("curriculum", 0)
+    modules = sorted(((MODULE_LABELS.get(target, target), n) for target, n in module_counts.items()),
+                     key=lambda item: item[1], reverse=True)
+    maximum = max((n for _, n in modules), default=1) or 1
+    ranking = "".join(
+        f'<li><div><span>{escape(name)}</span><strong>{n:,}</strong></div>'
+        f'<progress max="{maximum}" value="{n}" aria-label="{escape(name)}打开次数"></progress></li>'
+        for name, n in modules
+    )
+    rank_html = f'<ol class="rank">{ranking}</ol>' if ranking else '<p class="empty">所选范围内暂无打开记录</p>'
+    localized_rates = ((ENDPOINT_LABELS.get(key, key), *row) for key, *row in rates)
+    body = f"""
+<form method="get" class="filters card" aria-label="筛选统计日期">
+<label>开始日期<input name="from" type="date" value="{escape(str(start))}" required></label>
+<label>结束日期<input name="to" type="date" value="{escape(str(end))}" required></label>
+<button type="submit">应用筛选</button></form>
+<dl class="metrics">{metrics}</dl>
+<p class="actions"><a class="button" href="admin/devices">设备与权限</a><a class="button" href="admin/reviews">公审历史</a></p>
+<p class="sub footnote">北京时间 · 日、周、月活跃以所选结束日为准</p>
+<div class="panels">
+<section class="card wide suggestions">
+{section_head("进度反馈", f"共 {suggestion_total} 条 · 最近 6 条预览", "admin/feedback", "查看全部")}
+{table(("收到时间", "分类", "内容"), suggestion_rows, label="应用功能反馈")}</section>
+<section class="card wide"><h2>使用趋势</h2>{table(("北京时间", "活跃安装", "启动次数"), trend, label="每日使用明细")}</section>
+<section class="card"><h2>模块排行</h2><p class="sub">所选日期内的页面打开次数，不代表查询成功或使用人数。新模块仅在支持上报的版本中统计。</p>{rank_html}</section>
+<section class="card"><h2>版本分布</h2>{table(("版本", "参与安装"), versions, label="版本分布")}</section>
+<section class="card wide rate-table"><h2>登录与同步</h2>{table(("接口", "登录成功", "登录失败", "同步成功", "同步失败", "同步成功率"), localized_rates, label="登录与同步明细，可横向查看")}</section>
+<section class="card wide">
+{section_head("课程反馈与规则", f"待审核 {len(pending)} 条 · 已通过 {len(rules)} 条", "admin/courses", "查看全部")}
+{course_list(pending[:3], rules[:3])}
+</section>
+</div>"""
+    return admin_document("使用概览", "统计仅覆盖开启上报的安装，不等于学生人数。", body)
+
+
+def iso_now(timespec="seconds"):
+    return datetime.now(BEIJING).isoformat(timespec=timespec)
+
+
+def new_device_code():
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return "".join(secrets.choice(alphabet) for _ in range(3)) + "-" + "".join(
+        secrets.choice(alphabet) for _ in range(3))
+
+
+def device_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def register_device(db, token, requested_code="", legacy_token=""):
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", token):
+        raise ValueError("device")
+    digest = device_hash(token)
+    row = db.execute("SELECT device_code, role, status FROM devices WHERE device_hash=?", (digest,)).fetchone()
+    if row:
+        db.execute("UPDATE devices SET last_seen=? WHERE device_hash=?", (iso_now(), digest))
+        return digest, row[0], row[1], row[2]
+    # One-time migration from the old random local token to the phone-bound token.
+    if isinstance(legacy_token, str) and legacy_token != token:
+        old_digest = device_hash(legacy_token)
+        old = db.execute("SELECT device_code, role, status FROM devices WHERE device_hash=?",
+                         (old_digest,)).fetchone()
+        if old:
+            try:
+                db.execute("UPDATE devices SET device_hash=?,last_seen=? WHERE device_hash=?",
+                           (digest, iso_now(), old_digest))
+                return digest, old[0], old[1], old[2]
+            except sqlite3.IntegrityError:
+                pass
+    code = requested_code if isinstance(requested_code, str) and re.fullmatch(
+        r"[A-Z2-9]{3}-[A-Z2-9]{3}", requested_code) else new_device_code()
+    for _ in range(8):
+        if not db.execute("SELECT 1 FROM devices WHERE device_code=?", (code,)).fetchone():
+            break
+        code = new_device_code()
+    else:
+        raise ValueError("device code")
+    stamp = iso_now()
+    db.execute("INSERT INTO devices(device_hash, device_code, role, status, first_seen, last_seen) "
+               "VALUES (?,?,?,?,?,?)", (digest, code, "user", "active", stamp, stamp))
+    return digest, code, "user", "active"
+
+
+def thumb_data(path):
+    try:
+        return "data:image/jpeg;base64," + base64.b64encode(Path(path).read_bytes()).decode()
+    except OSError:
+        return ""
+
+
+def grid_thumb_data(path):
+    """Small square-ish grid asset; the viewer still loads /preview separately."""
+    try:
+        from PIL import Image
+        image = Image.open(path).convert("RGB")
+        image.thumbnail((320, 320), getattr(Image, "Resampling", Image).LANCZOS)
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=78, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+    except Exception:
+        return thumb_data(path)
+
+
+def view_thumb_data(path):
+    """Aspect-preserving tiny image for the viewer's first paint."""
+    try:
+        from PIL import Image
+        image = Image.open(path).convert("RGB")
+        image.thumbnail((360, 360), getattr(Image, "Resampling", Image).LANCZOS)
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=78, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+    except Exception:
+        return ""
+
+
+def cover_data(path):
+    try:
+        stamp = Path(path).stat()
+    except OSError:
+        return ""
+    return cached_cover_data(path, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
+
+
+@lru_cache(maxsize=256)
+def cached_cover_data(path, modified_ns, changed_ns, size):
+    try:
+        from PIL import Image
+        with Image.open(path) as source:
+            image = source.convert("RGB")
+        image.thumbnail((160, 160), getattr(Image, "Resampling", Image).LANCZOS)
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=72, optimize=True)
+        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+    except Exception:
+        return ""
+
+
+def save_cat_photo(db, token, cat_id, cat_name, image_value, caption=""):
+    digest, code, role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        cat_id = ""
+    if not isinstance(cat_name, str):
+        cat_name = ""
+    cat_name = cat_name.strip()[:60]
+    if not cat_id and not cat_name:
+        raise ValueError("cat")
+    if not isinstance(image_value, str) or not image_value.startswith("data:image/"):
+        raise ValueError("image")
+    try:
+        raw = base64.b64decode(image_value.split(",", 1)[1], validate=True)
+    except Exception:
+        raise ValueError("image")
+    if not (200 <= len(raw) <= 6 * 1024 * 1024):
+        raise ValueError("size")
+    try:
+        from PIL import Image, ImageOps
+        image = Image.open(io.BytesIO(raw))
+        image.verify()
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+        if image.width < 120 or image.height < 120 or image.width > 6000 or image.height > 6000:
+            raise ValueError("dimensions")
+        image = ImageOps.exif_transpose(image)
+        image.thumbnail((2000, 2000))
+        resample = getattr(Image, "Resampling", Image).LANCZOS
+        thumb = ImageOps.fit(image, (300, 300), method=resample)
+    except Exception:
+        raise ValueError("image")
+    photo_id = secrets.token_hex(16)
+    (CAT_DIR / "original").mkdir(parents=True, exist_ok=True)
+    (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
+    original_path = CAT_DIR / "original" / (photo_id + ".jpg")
+    thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
+    image.save(original_path, "JPEG", quality=90, optimize=True)
+    thumb.save(thumb_path, "JPEG", quality=82, optimize=True)
+    if cat_id:
+        if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+            db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
+                       (cat_id, cat_name or cat_id, "pending", iso_now()))
+    else:
+        cat_id = "new-" + secrets.token_hex(8)
+        db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
+                   (cat_id, cat_name, "pending", iso_now()))
+    task_id = secrets.token_hex(16)
+    stamp = iso_now()
+    db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
+               "caption,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
+               (photo_id, cat_id, digest, str(original_path), str(thumb_path),
+                str(caption or "")[:120], "pending", stamp))
+    db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,"
+               "quorum,created_at) VALUES(?,?,?,?,?,?,?)",
+               (task_id, "photo", photo_id, cat_id, "pending", 5, stamp))
+    return {"photo_id": photo_id, "task_id": task_id, "status": "pending",
+            "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
+
+
+def save_import_photo(db, data):
+    if not isinstance(data, dict):
+        raise ValueError("data")
+    cat_id = data.get("cat_id")
+    cat_name = data.get("cat_name")
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        raise ValueError("cat")
+    if not isinstance(cat_name, str) or not cat_name.strip():
+        raise ValueError("cat")
+    cat_name = cat_name.strip()[:60]
+    status = data.get("status") if data.get("status") in ("campus", "adopted", "missing", "pending", "deceased") else "campus"
+    image_value = data.get("image")
+    if not isinstance(image_value, str) or not image_value.startswith("data:image/"):
+        raise ValueError("image")
+    try:
+        raw = base64.b64decode(image_value.split(",", 1)[1], validate=True)
+    except Exception:
+        raise ValueError("image")
+    if not (200 <= len(raw) <= 6 * 1024 * 1024):
+        raise ValueError("size")
+    try:
+        from PIL import Image, ImageOps
+        image = Image.open(io.BytesIO(raw))
+        image.verify()
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+        if image.width < 120 or image.height < 120 or image.width > 6000 or image.height > 6000:
+            raise ValueError("dimensions")
+        image = ImageOps.exif_transpose(image)
+        image.thumbnail((2000, 2000))
+        resample = getattr(Image, "Resampling", Image).LANCZOS
+        thumb = image.copy()
+        thumb.thumbnail((300, 300), resample)
+    except Exception:
+        raise ValueError("image")
+    photo_id = data.get("photo_id")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        photo_id = secrets.token_hex(16)
+    replace = data.get("replace") is True
+    exists = db.execute("SELECT 1 FROM cat_photos WHERE photo_id=?", (photo_id,)).fetchone()
+    if exists and not replace:
+        return {"photo_id": photo_id, "status": "exists"}
+    (CAT_DIR / "original").mkdir(parents=True, exist_ok=True)
+    (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
+    original_path = CAT_DIR / "original" / (photo_id + ".jpg")
+    thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
+    if data.get("raw") is True and image_value.startswith("data:image/jpeg"):
+        original_path.write_bytes(raw)
+    else:
+        image.save(original_path, "JPEG", quality=92, optimize=True)
+    thumb_raw = None
+    thumb_value = data.get("thumb")
+    if isinstance(thumb_value, str) and thumb_value.startswith("data:image/jpeg"):
+        try:
+            thumb_raw = base64.b64decode(thumb_value.split(",", 1)[1], validate=True)
+            if not 200 <= len(thumb_raw) <= 2 * 1024 * 1024:
+                thumb_raw = None
+            else:
+                Image.open(io.BytesIO(thumb_raw)).verify()
+        except Exception:
+            thumb_raw = None
+    if thumb_raw:
+        thumb_path.write_bytes(thumb_raw)
+    else:
+        thumb.save(thumb_path, "JPEG", quality=88, optimize=True)
+    stamp = iso_now("microseconds")
+    db.execute("INSERT OR IGNORE INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
+               (cat_id, cat_name, status, stamp))
+    if exists:
+        db.execute("UPDATE cat_photos SET cat_id=?,original_path=?,thumb_path=?,caption=?,"
+                   "status='approved',reviewed_at=? WHERE photo_id=?",
+                   (cat_id, str(original_path), str(thumb_path), "单猫确认压缩导入", stamp, photo_id))
+    else:
+        db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
+                   "caption,status,created_at,reviewed_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (photo_id, cat_id, "bulk-import", str(original_path), str(thumb_path),
+                    "单猫确认压缩导入", "approved", stamp, stamp))
+    return {"photo_id": photo_id, "status": "replaced" if exists else "approved"}
+
+
+def cat_photo_revisions(db, cat_id=None):
+    sql = ("SELECT cat_id,photo_id,reviewed_at,caption,thumb_path,preview_path FROM cat_photos "
+           "WHERE status='approved'")
+    condition, params = (" AND cat_id=?", (cat_id,)) if cat_id is not None else (
+        " AND cat_id NOT LIKE 'cat-multi%'", ())
+    revisions = {}
+    for row in db.execute(sql + condition + " ORDER BY cat_id,photo_id", params):
+        if row[0] not in revisions:
+            revisions[row[0]] = hashlib.sha256()
+        revisions[row[0]].update(json.dumps(row[1:], separators=(",", ":")).encode("utf-8"))
+    return {key: digest.hexdigest()[:24] for key, digest in revisions.items()}
+
+
+def cat_catalog(db, token, known=None, cover_ids=None):
+    _digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    rows = db.execute(
+        "SELECT c.cat_id,c.name,c.status,COUNT(p.photo_id),MAX(p.reviewed_at),"
+        "COALESCE((SELECT text FROM cat_notes n WHERE n.cat_id=c.cat_id),''),"
+        "(SELECT thumb_path FROM cat_photos cover WHERE cover.cat_id=c.cat_id AND cover.status='approved' "
+        "ORDER BY cover.reviewed_at DESC, cover.photo_id DESC LIMIT 1), c.cover_path "
+        "FROM cats c LEFT JOIN cat_photos p ON p.cat_id=c.cat_id AND p.status='approved' "
+        "WHERE c.cat_id NOT LIKE 'cat-multi%' "
+        "GROUP BY c.cat_id,c.name,c.status ORDER BY c.name").fetchall()
+    version = max((row[4] or "" for row in rows), default="")
+    revisions = cat_photo_revisions(db)
+    cats = []
+    for cat_id, name, status, count, updated_at, description, thumb, cover in rows:
+        if cover_ids is not None and cat_id not in cover_ids:
+            continue
+        cover_revision = ""
+        source = cover or thumb
+        if source:
+            try:
+                stamp = Path(source).stat()
+                kind = "custom" if cover else "default"
+                cover_revision = "{}-{}-{}-{}".format(kind, stamp.st_mtime_ns, stamp.st_ctime_ns, stamp.st_size)
+            except OSError:
+                pass
+        photo_revision = revisions.get(cat_id, "")
+        revision = hashlib.sha256(json.dumps(
+            (name, status, description, photo_revision, cover_revision), separators=(",", ":")
+        ).encode("utf-8")).hexdigest()[:24]
+        item = {"cat_id": cat_id, "name": name, "status": status, "photo_count": count,
+                "updated_at": updated_at or "", "description": description,
+                "photo_revision": photo_revision, "revision": revision, "cover_revision": cover_revision}
+        if known is None:
+            item["cover"] = cover_data(source) if source else ""
+            cats.append(item)
+        else:
+            previous, old_count = known.get(cat_id, ("", 0))
+            if revision != previous:
+                item["photo_delta"] = count - old_count
+                cats.append(item)
+    if known is None:
+        return {"version": version, "cats": cats}
+    return {"cats": cats, "removed": sorted(known.keys() - {row[0] for row in rows})}
+
+
+def cat_updates(db, token, known):
+    if not isinstance(known, dict):
+        raise ValueError("catalog")
+    for cat_id, entry in known.items():
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id) or
+                not isinstance(entry, list) or len(entry) != 2 or
+                not isinstance(entry[0], str) or not re.fullmatch(r"(?:[a-f0-9]{24})?", entry[0]) or
+                type(entry[1]) is not int or entry[1] < 0):
+            raise ValueError("catalog entry")
+    return cat_catalog(db, token, known)
+
+
+def cat_photo(db, token, photo_id):
+    _digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    row = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=? AND status='approved'",
+                     (photo_id,)).fetchone()
+    if not row:
+        raise ValueError("photo")
+    path = Path(row[0])
+    if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("photo")
+    return {"image": thumb_data(path)}
+
+
+def cat_preview(db, token, photo_id):
+    _digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    row = db.execute("SELECT preview_path,original_path FROM cat_photos WHERE photo_id=? AND status='approved'",
+                     (photo_id,)).fetchone()
+    if not row:
+        raise ValueError("photo")
+    path = Path(row[0] or row[1])
+    if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("photo")
+    return {"image": browse_preview_data(path, photo_id)}
+
+
+def browse_preview_data(path, photo_id):
+    """1080px browsing image, cached outside the immutable originals."""
+    from PIL import Image
+    browse = CAT_DIR / "browse" / (photo_id + ".jpg")
+    if not browse.is_file():
+        browse.parent.mkdir(parents=True, exist_ok=True)
+        image = Image.open(path).convert("RGB")
+        image.thumbnail((1080, 1080), getattr(Image, "Resampling", Image).LANCZOS)
+        image.save(browse, "JPEG", quality=87, optimize=True)
+    return thumb_data(browse)
+
+
+def invalidate_browse(photo_id):
+    try:
+        (CAT_DIR / "browse" / (photo_id + ".jpg")).unlink()
+    except OSError:
+        pass
+
+
+def save_import_preview(db, data):
+    from PIL import Image
+    photo_id = data.get("photo_id")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    if not db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND status='approved'", (photo_id,)).fetchone():
+        raise ValueError("photo")
+    preview = data.get("preview")
+    thumb = data.get("thumb")
+    if not isinstance(preview, str) or not preview.startswith("data:image/jpeg"):
+        raise ValueError("preview")
+    try:
+        preview_raw = base64.b64decode(preview.split(",", 1)[1], validate=True)
+        Image.open(io.BytesIO(preview_raw)).verify()
+        if not (200 <= len(preview_raw) <= 4 * 1024 * 1024):
+            raise ValueError("preview")
+        thumb_raw = None
+        if isinstance(thumb, str) and thumb.startswith("data:image/jpeg"):
+            thumb_raw = base64.b64decode(thumb.split(",", 1)[1], validate=True)
+            Image.open(io.BytesIO(thumb_raw)).verify()
+            if not 200 <= len(thumb_raw) <= 2 * 1024 * 1024:
+                thumb_raw = None
+    except Exception:
+        raise ValueError("preview")
+    (CAT_DIR / "preview").mkdir(parents=True, exist_ok=True)
+    (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
+    preview_path = CAT_DIR / "preview" / (photo_id + ".jpg")
+    preview_path.write_bytes(preview_raw)
+    thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
+    if thumb_raw:
+        thumb_path.write_bytes(thumb_raw)
+    if not thumb_path.is_file():
+        from PIL import Image, ImageOps
+        image = Image.open(io.BytesIO(preview_raw)).convert("RGB")
+        image.thumbnail((600, 600), getattr(Image, "Resampling", Image).LANCZOS)
+        image.save(thumb_path, "JPEG", quality=88, optimize=True)
+    db.execute("UPDATE cat_photos SET preview_path=?,thumb_path=?,reviewed_at=? WHERE photo_id=?",
+               (str(preview_path), str(thumb_path), iso_now("microseconds"), photo_id))
+    invalidate_browse(photo_id)
+    return {"photo_id": photo_id, "status": "preview"}
+
+
+def delete_cat_photo(db, token, photo_id, privileged=False):
+    if not privileged:
+        _digest, _code, role, status = register_device(db, token)
+        if status != "active" or role != "admin":
+            raise ValueError("admin")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    row = db.execute("SELECT original_path,thumb_path,preview_path FROM cat_photos WHERE photo_id=?",
+                     (photo_id,)).fetchone()
+    if not row:
+        raise ValueError("photo")
+    base = CAT_DIR.resolve()
+    for value in row:
+        if not value:
+            continue
+        path = Path(value).resolve()
+        if str(path).startswith(str(base) + os.sep) and path.is_file():
+            path.unlink()
+    task_ids = [r[0] for r in db.execute(
+        "SELECT task_id FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,)).fetchall()]
+    for task_id in task_ids:
+        db.execute("DELETE FROM review_votes WHERE task_id=?", (task_id,))
+    db.execute("DELETE FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,))
+    db.execute("DELETE FROM cat_photos WHERE photo_id=?", (photo_id,))
+    db.execute("DELETE FROM cat_photo_likes WHERE photo_id=?", (photo_id,))
+    invalidate_browse(photo_id)
+    return {"deleted": True, "photo_id": photo_id}
+
+
+def save_cat_cover(db, token, cat_id, image_value):
+    _digest, _code, role, status = register_device(db, token)
+    if status != "active" or role != "admin":
+        raise ValueError("admin")
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        raise ValueError("cat")
+    if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+        raise ValueError("cat")
+    if not isinstance(image_value, str) or not image_value.startswith("data:image/jpeg"):
+        raise ValueError("image")
+    try:
+        raw = base64.b64decode(image_value.split(",", 1)[1], validate=True)
+        from PIL import Image
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+        if image.width < 120 or image.height < 120 or image.width > 1200 or image.height > 1200:
+            raise ValueError("image")
+        image = image.resize((600, 600), getattr(Image, "Resampling", Image).LANCZOS)
+        (CAT_DIR / "covers").mkdir(parents=True, exist_ok=True)
+        path = CAT_DIR / "covers" / (cat_id + ".jpg")
+        image.save(path, "JPEG", quality=88, optimize=True)
+    except Exception:
+        raise ValueError("image")
+    db.execute("UPDATE cats SET cover_path=? WHERE cat_id=?", (str(path), cat_id))
+    return {"cat_id": cat_id, "cover": thumb_data(path)}
+
+
+def toggle_cat_like(db, token, photo_id):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    if not db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND status='approved'",
+                      (photo_id,)).fetchone():
+        raise ValueError("photo")
+    liked = db.execute("SELECT 1 FROM cat_photo_likes WHERE photo_id=? AND device_hash=?",
+                       (photo_id, digest)).fetchone() is not None
+    if liked:
+        db.execute("DELETE FROM cat_photo_likes WHERE photo_id=? AND device_hash=?", (photo_id, digest))
+    else:
+        db.execute("INSERT INTO cat_photo_likes(photo_id,device_hash,created_at) VALUES (?,?,?)",
+                   (photo_id, digest, iso_now("microseconds")))
+    count = db.execute("SELECT COUNT(*) FROM cat_photo_likes WHERE photo_id=?", (photo_id,)).fetchone()[0]
+    return {"photo_id": photo_id, "liked": not liked, "likes": count}
+
+
+def cat_gallery(db, token, cat_id, offset=0, limit=6, revision=None):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        raise ValueError("cat")
+    try:
+        offset = max(0, min(int(offset), 100000))
+        limit = max(1, min(int(limit), 24))
+    except (TypeError, ValueError):
+        raise ValueError("page")
+    photo_revision = cat_photo_revisions(db, cat_id).get(cat_id, "")
+    if revision is not None and revision != photo_revision:
+        offset = 0
+    total = db.execute("SELECT COUNT(*) FROM cat_photos WHERE cat_id=? AND status='approved'",
+                       (cat_id,)).fetchone()[0]
+    rows = db.execute(
+        "SELECT p.photo_id,p.thumb_path,p.caption,p.preview_path,p.original_path,"
+        "(SELECT COUNT(*) FROM cat_photo_likes l WHERE l.photo_id=p.photo_id) AS likes,"
+        "EXISTS(SELECT 1 FROM cat_photo_likes l WHERE l.photo_id=p.photo_id AND l.device_hash=?) AS liked "
+        "FROM cat_photos p WHERE p.cat_id=? AND p.status='approved' "
+        "ORDER BY likes DESC,p.reviewed_at DESC,p.photo_id DESC LIMIT ? OFFSET ?",
+        (digest, cat_id, limit, offset)).fetchall()
+    note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
+    next_offset = offset + len(rows) if offset + len(rows) < total else None
+    return {"photos": [{"photo_id": row[0], "thumb": grid_thumb_data(row[1]),
+                        "view": view_thumb_data(row[3] or row[4]), "caption": row[2],
+                        "likes": row[5], "liked": bool(row[6])} for row in rows],
+            "note": note[0] if note else "", "total": total, "offset": offset,
+            "next_offset": next_offset, "photo_revision": photo_revision}
+
+
+def save_note_revision(db, token, cat_id, cat_name, text):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        raise ValueError("cat")
+    if not isinstance(text, str):
+        raise ValueError("text")
+    text = text.strip()
+    if not 1 <= len(text) <= 1200:
+        raise ValueError("text")
+    if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+        db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
+                   (cat_id, str(cat_name or cat_id)[:60], "pending", iso_now()))
+    revision_id = secrets.token_hex(16)
+    task_id = secrets.token_hex(16)
+    stamp = iso_now()
+    db.execute("INSERT INTO cat_note_revisions(revision_id,cat_id,text,device_hash,status,created_at) "
+               "VALUES(?,?,?,?,?,?)", (revision_id, cat_id, text, digest, "pending", stamp))
+    db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,quorum,created_at) "
+               "VALUES(?,?,?,?,?,?,?)", (task_id, "note", revision_id, cat_id, "pending", 3, stamp))
+    return {"status": "pending", "revision_id": revision_id, "task_id": task_id}
+
+
+def save_appeal(db, token, target_type, target_id, reason_type, detail="", contact=""):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if target_type not in ("cat", "photo", "note") or not isinstance(target_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,64}", target_id):
+        raise ValueError("target")
+    if reason_type not in ("name", "photo", "status", "duplicate", "copyright", "other"):
+        raise ValueError("reason")
+    detail = str(detail or "").strip()[:800]
+    contact = str(contact or "").strip()[:120]
+    ticket = secrets.token_hex(8).upper()
+    db.execute("INSERT INTO appeals(appeal_id,target_type,target_id,reason_type,detail,contact,"
+               "device_hash,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+               (ticket, target_type, target_id, reason_type, detail, contact, digest, "pending", iso_now()))
+    return {"ticket": ticket, "status": "pending"}
+
+
+def next_review(db, token):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    row = db.execute(
+        "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
+        "p.photo_id,p.thumb_path,c.name "
+        "FROM review_tasks t JOIN cat_photos p ON p.photo_id=t.target_id "
+        "JOIN cats c ON c.cat_id=t.claimed_cat_id "
+        "WHERE t.status='pending' AND t.target_type='photo' AND p.device_hash!=? "
+        "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
+        "ORDER BY t.created_at LIMIT 1", (digest, digest)).fetchone()
+    if row:
+        return {"task": {"kind": "photo", "task_id": row[0], "cat_id": row[1],
+                         "votes_for": row[2], "votes_against": row[3], "votes_skip": row[4],
+                         "quorum": row[5], "photo_id": row[6], "cat_name": row[8],
+                         "thumb": thumb_data(row[7])}}
+    note = db.execute(
+        "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
+        "r.revision_id,r.text,c.name,COALESCE((SELECT text FROM cat_notes WHERE cat_id=t.claimed_cat_id),'') "
+        "FROM review_tasks t JOIN cat_note_revisions r ON r.revision_id=t.target_id "
+        "JOIN cats c ON c.cat_id=t.claimed_cat_id "
+        "WHERE t.status='pending' AND t.target_type='note' AND r.device_hash!=? "
+        "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
+        "ORDER BY t.created_at LIMIT 1", (digest, digest)).fetchone()
+    if not note:
+        return {"task": None}
+    return {"task": {"kind": "note", "task_id": note[0], "cat_id": note[1],
+                     "votes_for": note[2], "votes_against": note[3], "votes_skip": note[4],
+                     "quorum": note[5], "revision_id": note[6], "cat_name": note[8],
+                     "text": note[7], "old_text": note[9], "thumb": ""}}
+
+
+def vote_review(db, token, task_id, vote):
+    if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id):
+        raise ValueError("task")
+    if vote not in ("yes", "no", "skip"):
+        raise ValueError("vote")
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    task = db.execute("SELECT status,votes_for,votes_against,votes_skip,quorum,target_id,target_type "
+                      "FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
+    if not task or task[0] != "pending":
+        raise ValueError("task closed")
+    try:
+        db.execute("INSERT INTO review_votes(task_id,device_hash,vote,created_at) VALUES(?,?,?,?)",
+                   (task_id, digest, vote, iso_now()))
+    except sqlite3.IntegrityError:
+        raise ValueError("already voted")
+    col = {"yes": "votes_for", "no": "votes_against", "skip": "votes_skip"}[vote]
+    db.execute("UPDATE review_tasks SET " + col + "=" + col + "+1 WHERE task_id=?", (task_id,))
+    task = db.execute("SELECT votes_for,votes_against,votes_skip,quorum,target_id,target_type "
+                      "FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
+    for_count, against, skip, quorum, target, target_type = task
+    decision = ""
+    threshold = 2 if target_type == "note" else 4
+    quorum_reached = for_count + against + skip >= quorum
+    if quorum_reached and for_count >= threshold:
+        decision = "approved"
+    elif quorum_reached and against >= threshold:
+        decision = "rejected"
+    if decision:
+        db.execute("UPDATE review_tasks SET status=?,decided_at=? WHERE task_id=?",
+                   (decision, iso_now(), task_id))
+        if target_type == "photo":
+            db.execute("UPDATE cat_photos SET status=?,reviewed_at=? WHERE photo_id=?",
+                       (decision, iso_now(), target))
+        elif target_type == "note":
+            db.execute("UPDATE cat_note_revisions SET status=?,reviewed_at=? WHERE revision_id=?",
+                       (decision, iso_now(), target))
+            if decision == "approved":
+                row = db.execute("SELECT cat_id,text,device_hash FROM cat_note_revisions WHERE revision_id=?",
+                                 (target,)).fetchone()
+                if row:
+                    db.execute("INSERT OR REPLACE INTO cat_notes(cat_id,text,updated_at,updated_by) "
+                               "VALUES(?,?,?,?)", (row[0], row[1], iso_now(), row[2]))
+    return {"decision": decision or "pending", "votes_for": for_count,
+            "votes_against": against, "votes_skip": skip, "quorum": quorum,
+            "kind": target_type}
+
+
+rate_lock = threading.Lock()
+rate_windows = {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        # Do not persist IPs or request payloads in application logs.
+        pass
+
+    def reply(self, status, payload, mime="application/json; charset=utf-8", headers=(), csp=DEFAULT_CSP):
+        body = (json.dumps(payload, ensure_ascii=False) if not isinstance(payload, str) else payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", csp)
+        for key, value in headers:
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def error(self, status=400):
+        self.reply(status, {"error": "请求暂时无法处理"})
+
+    def limited(self, quota):
+        # The reverse proxy sets X-Real-IP and is the only process able to reach this listener.
+        caller = self.headers.get("X-Real-IP", self.client_address[0])[:64]
+        minute = int(time.monotonic()) // 60
+        scope = urlsplit(self.path).path
+        key = (caller, scope)
+        with rate_lock:
+            if len(rate_windows) > 4096:
+                expired = [key for key, (window, _) in rate_windows.items() if window != minute]
+                for old in expired:
+                    del rate_windows[old]
+                if len(rate_windows) > 4096:
+                    return True
+            window, count = rate_windows.get(key, (minute, 0))
+            count = count + 1 if window == minute else 1
+            rate_windows[key] = (minute, count)
+            return count > quota
+
+    def authorized(self):
+        supplied = self.headers.get("Authorization", "")[:1024]
+        expected = "Basic " + base64.b64encode(("admin:" + ADMIN).encode()).decode()
+        if ADMIN and secrets.compare_digest(expected.encode(), supplied.encode()):
+            return True
+        self.reply(401, {"error": "请登录管理后台"}, headers=(("WWW-Authenticate", 'Basic realm="NYNU"'),))
+        return False
+
+    def do_GET(self):
+        path = urlsplit(self.path)
+        try:
+            if path.path == "/v1/update":
+                if self.limited(60): return self.error(429)
+                if not RELEASE.is_file() or RELEASE.stat().st_size > 32768: return self.error(404)
+                return self.reply(200, json.loads(RELEASE.read_text(encoding="utf-8")))
+            if path.path == "/v1/rules":
+                if self.limited(60): return self.error(429)
+                term = parse_qs(path.query).get("term", [""])[0]
+                if not matches(TERM, term): return self.error()
+                with database() as db:
+                    rows = db.execute("SELECT course, method FROM rules WHERE term = ? ORDER BY course", (term,)).fetchall()
+                return self.reply(200, {"term":term, "rules": [{"course": course, "method": method} for course, method in rows]})
+            if path.path in ("/admin", "/admin/feedback", "/admin/courses", "/admin/devices", "/admin/reviews"):
+                if self.limited(80): return self.error(429)
+                if not self.authorized(): return
+                query = parse_qs(path.query)
+                with database() as db:
+                    if path.path == "/admin/feedback":
+                        page = feedback_page(db, query.get("category", [""])[0])
+                    elif path.path == "/admin/courses":
+                        page = courses_page(db)
+                    elif path.path == "/admin/devices":
+                        page = devices_page(db, query.get("message", [""])[0])
+                    elif path.path == "/admin/reviews":
+                        page = reviews_page(db)
+                    else:
+                        if "from" in query or "to" in query:
+                            end = parse_day(query.get("to", [str(today())])[0])
+                            start = parse_day(query.get("from", [str(end - timedelta(days=29))])[0])
+                        else:
+                            remembered = saved_admin_range(self.headers.get("Cookie", ""))
+                            if remembered:
+                                start, end = remembered
+                            else:
+                                end = today()
+                                start = end - timedelta(days=29)
+                        page = dashboard(db, start, end)
+                        cookie = (f"nynu_admin_range={start}_{end}; Path=/admin; "
+                                  "Max-Age=31536000; HttpOnly; SameSite=Lax")
+                        return self.reply(200, page, "text/html; charset=utf-8",
+                                          headers=(("Set-Cookie", cookie),))
+                return self.reply(200, page, "text/html; charset=utf-8")
+            self.error(404)
+        except (ValueError, OSError, sqlite3.Error):
+            self.error()
+
+    def do_POST(self):
+        route = urlsplit(self.path).path
+        try:
+            if route not in ("/v1/stats", "/v1/feedback", "/v1/suggestions", "/admin/review", "/admin/device",
+                             "/v1/device", "/v1/cats/photos", "/v1/cats/gallery", "/v1/cats/note",
+                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover"):
+                return self.error(404)
+            quota = {"/admin/review": 80, "/v1/suggestions": 8, "/v1/cats/photos": 6,
+                     "/v1/cats/note": 10, "/v1/cats/catalog": 60, "/v1/cats/updates": 60, "/v1/cats/photo": 120,
+                     "/v1/cats/preview": 120, "/v1/cats/photo/delete": 30, "/v1/cats/like": 60, "/v1/appeals": 8,
+                     "/v1/review/vote": 60, "/v1/admin/import": 2000, "/v1/admin/preview": 2000, "/v1/admin/cover": 120}.get(route, 20)
+            if self.limited(quota): return self.error(429)
+            size = int(self.headers.get("Content-Length", "0"))
+            max_size = 7 * 1024 * 1024 if route in ("/v1/cats/photos", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover") else 24000
+            if not 0 < size <= max_size: return self.error(413)
+            if route == "/admin/review":
+                if not self.authorized(): return
+                if self.headers.get("Origin") != os.environ["NYNU_ORIGIN"]: return self.error(403)
+                form = parse_qs(self.rfile.read(size).decode())
+                key = int(form["id"][0])
+                decision = form["decision"][0]
+                if decision not in ("approve", "reject"): return self.error()
+                with database() as db:
+                    # The write lock keeps concurrent review submissions from applying a stale decision.
+                    db.execute("BEGIN IMMEDIATE")
+                    row = db.execute("SELECT term,course,method FROM feedback WHERE id=?", (key,)).fetchone()
+                    if row:
+                        if decision == "approve":
+                            db.execute("INSERT OR REPLACE INTO rules VALUES(?,?,?)", row)
+                        db.execute("DELETE FROM feedback WHERE id=?", (key,))
+                destination = "courses" if form.get("next", [""])[0] == "courses" else "../admin"
+                return self.reply(303, "", headers=(("Location", destination),))
+            if route == "/admin/device":
+                if not self.authorized(): return
+                if self.headers.get("Origin") != os.environ["NYNU_ORIGIN"]: return self.error(403)
+                form = parse_qs(self.rfile.read(size).decode())
+                code = form.get("code", [""])[0]
+                action = form.get("action", [""])[0]
+                try:
+                    with database() as db:
+                        change_device(db, code, action)
+                except ValueError:
+                    return self.reply(303, "", headers=(("Location", "../admin/devices"),))
+                return self.reply(303, "", headers=(("Location", "../admin/devices"),))
+            if self.headers.get_content_type() != "application/json": return self.error(415)
+            data = json.loads(self.rfile.read(size))
+            if route == "/v1/device":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    digest, code, role, status = register_device(
+                        db, data.get("token"), data.get("code", ""), data.get("legacy_token", ""))
+                return self.reply(200, {"code": code, "role": role, "status": status})
+            if route == "/v1/cats/photos":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = save_cat_photo(db, data.get("token"), data.get("cat_id", ""),
+                                            data.get("cat_name", ""), data.get("image", ""),
+                                            data.get("caption", ""))
+                return self.reply(202, result)
+            if route == "/v1/admin/import":
+                if not self.authorized(): return
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = save_import_photo(db, data)
+                return self.reply(201, result)
+            if route == "/v1/admin/preview":
+                if not self.authorized(): return
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = save_import_preview(db, data)
+                return self.reply(201, result)
+            if route == "/v1/admin/cover":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = save_cat_cover(db, data.get("token"), data.get("cat_id", ""), data.get("image", ""))
+                return self.reply(200, result)
+            if route == "/v1/cats/gallery":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cat_gallery(db, data.get("token"), data.get("cat_id", ""),
+                                         data.get("offset", 0), data.get("limit", 6), data.get("revision"))
+                return self.reply(200, result)
+            if route == "/v1/cats/catalog":
+                if not isinstance(data, dict): return self.error()
+                cover_ids = data.get("cover_ids")
+                if cover_ids is not None:
+                    if (not isinstance(cover_ids, list) or not 1 <= len(cover_ids) <= 24
+                            or not all(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value)
+                                       for value in cover_ids)):
+                        return self.error()
+                    cover_ids = set(cover_ids)
+                with database() as db:
+                    result = cat_catalog(db, data.get("token"), cover_ids=cover_ids)
+                return self.reply(200, result)
+            if route == "/v1/cats/updates":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cat_updates(db, data.get("token"), data.get("known", {}))
+                return self.reply(200, result)
+            if route == "/v1/cats/photo":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cat_photo(db, data.get("token"), data.get("photo_id", ""))
+                return self.reply(200, result)
+            if route == "/v1/cats/preview":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cat_preview(db, data.get("token"), data.get("photo_id", ""))
+                return self.reply(200, result)
+            if route == "/v1/cats/photo/delete":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = delete_cat_photo(db, data.get("token"), data.get("photo_id", ""))
+                return self.reply(200, result)
+            if route == "/v1/cats/like":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = toggle_cat_like(db, data.get("token"), data.get("photo_id", ""))
+                return self.reply(200, result)
+            if route == "/v1/cats/note":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = save_note_revision(db, data.get("token"), data.get("cat_id", ""),
+                                                data.get("cat_name", ""), data.get("text", ""))
+                return self.reply(202, result)
+            if route == "/v1/appeals":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = save_appeal(db, data.get("token"), data.get("target_type", ""),
+                                         data.get("target_id", ""), data.get("reason_type", ""),
+                                         data.get("detail", ""), data.get("contact", ""))
+                return self.reply(202, result)
+            if route == "/v1/review/next":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = next_review(db, data.get("token"))
+                return self.reply(200, result)
+            if route == "/v1/review/vote":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = vote_review(db, data.get("token"), data.get("task_id"), data.get("vote"))
+                return self.reply(200, result)
+            if route == "/v1/stats":
+                with database() as db:
+                    result = stats(db, data)
+                return self.reply(200, result)
+            if route == "/v1/suggestions":
+                with database() as db:
+                    save_suggestion(db, data)
+                return self.reply(202, {"accepted": True})
+            with database() as db:
+                if not isinstance(data, dict) or data.keys() != {"term", "course", "method"}:
+                    return self.error()
+                term, course, method = data["term"], data["course"], data["method"]
+                if not matches(TERM, term) or not matches(COURSE, course) or method not in ("考试", "考查"):
+                    return self.error()
+                db.execute("INSERT OR IGNORE INTO feedback(term,course,method) VALUES (?,?,?)", (term,course,method))
+            self.reply(202, {"accepted": True})
+        except (ValueError, KeyError, OSError, sqlite3.Error):
+            self.error()
+
+
+def main():
+    if len(ADMIN) < 16 or not os.environ.get("NYNU_ORIGIN", "").startswith("https://"):
+        raise SystemExit("设置至少 16 位 NYNU_ADMIN_PASSWORD 和 HTTPS NYNU_ORIGIN")
+    with database() as db:
+        db.executescript(SCHEMA)
+        try:
+            db.execute("ALTER TABLE cat_photos ADD COLUMN preview_path TEXT")
+        except sqlite3.OperationalError:
+            pass
+        try:
+            db.execute("ALTER TABLE cats ADD COLUMN cover_path TEXT")
+        except sqlite3.OperationalError:
+            pass
+        purge_beta_versions(db)
+    with ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("NYNU_PORT", "8781"))), Handler) as server:
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+

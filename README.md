@@ -36,6 +36,21 @@
 - 管理员可删除照片、框选预览图；设备管理在后台完成。
 - 设备码使用本机 Android ID 的 SHA-256 哈希生成，重装或清除数据后仍可恢复同一设备码；服务器不保存原始 Android ID。
 
+## 自建服务端
+
+不想使用公共服务器时，可以按 [server/README.md](server/README.md) 在空 Ubuntu 服务器上部署自己的服务：
+
+```bash
+cd server
+sudo DOMAIN=cat.example.com bash deploy.sh
+```
+
+包含服务端源码、systemd、Nginx、环境变量示例和 OTA 清单说明。部署后构建时指定自己的地址：
+
+```bash
+./gradlew assembleRelease -PnynuServiceOrigin=https://cat.example.com/nynu
+```
+
 ## 首次登录
 
 首次打开会进入校园账号登录页，也可以从底栏「我的」进入，选择学校账号或学习通。填写账号和密码时可直接勾选「记住密码」。宿舍电量在进入首页后从「宿舍电量」卡片选择；学习通在「我的」里单独连接；馆藏检索不需要登录，「我的图书馆」按需手动同步。
