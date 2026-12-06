@@ -2385,3 +2385,30 @@ body.card-dragging { overflow:hidden; overscroll-behavior:none; }
   .cat-card { transition: none; }
 }
 .cat-swipe .cat-result { padding: 2px 1px 0; }
+
+::view-transition-group(cat-cover),
+::view-transition-old(cat-cover),
+::view-transition-new(cat-cover) {
+  animation-duration: 400ms;
+  animation-timing-function: cubic-bezier(.2, .8, .2, 1);
+}
+::view-transition-old(cat-cover),
+::view-transition-new(cat-cover) {
+  object-fit: cover;
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(cat-cover),
+  ::view-transition-old(cat-cover),
+  ::view-transition-new(cat-cover) {
+    animation-duration: 1ms;
+  }
+}
+
+.cat-detail-photo,
+.cat-detail-photo.cat-image-button,
+.cat-detail-photo img {
+  border-radius: 50%;
+}
+.cat-detail-photo.cat-image-button {
+  background: transparent;
+}

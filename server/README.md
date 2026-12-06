@@ -8,9 +8,11 @@
 ```text
 server/
 ├── campus_service.py           API、相册、公审、后台、OTA
+├── wsgi.py                     Gunicorn/WSGI 适配层
+├── gunicorn.conf.py            Gunicorn 多进程配置
 ├── promote_device.py           设备提权 CLI
-├── warm_caches.py              预生成 360px 浏览图/可选 1080px
-├── requirements.txt             Python 依赖（Pillow）
+├── warm_caches.py              从原图预生成 360px/1080px WebP
+├── requirements.txt            Python 依赖（Pillow、Gunicorn）
 ├── deploy.sh                   一键初始化脚本
 ├── nginx.conf                  Nginx 反向代理模板
 ├── nynu-campus.service         systemd 服务
@@ -21,9 +23,10 @@ server/
 ## 服务器要求
 
 - Ubuntu 22.04 / 24.04（其他使用 systemd + Nginx 的 Linux 也可）
+- Python 3.11+，推荐 3.13
 - 1 核 1 GB 内存起步，照片多时建议 2 GB
 - 一个已解析到服务器 IP 的域名
-- 开放 80/443，Python 端口只监听 127.0.0.1
+- 开放 80/443，Gunicorn 端口只监听 127.0.0.1
 - 需要 HTTPS；App 只接受 HTTPS 服务地址
 
 ## 一键部署
@@ -45,13 +48,14 @@ sudo DOMAIN=cat.example.com \
 
 脚本会：
 
-1. 安装 Python、Nginx、Pillow 等依赖
+1. 安装 Python 3.13、Nginx、Pillow、Gunicorn 等依赖
 2. 创建系统用户 `nynu`
 3. 创建 `/opt/nynu-campus` 和 `/var/lib/nynu-campus`
-4. 安装 systemd 服务
-5. 生成 `/etc/nynu-campus.conf`
-6. 写入 Nginx 配置并重载
-7. 启动 `nynu-campus`
+4. 创建 `venv313` 虚拟环境
+5. 安装 Gunicorn systemd 服务
+6. 生成 `/etc/nynu-campus.conf`
+7. 写入 Nginx 配置并重载
+8. 启动 `nynu-campus`
 
 首次运行如果没传密码，会在终端打印一次随机管理员密码，请立刻保存。
 
@@ -101,7 +105,7 @@ Debug 包名是 `cn.nynu.campusdemo.test`，正式包是 `cn.nynu.campusdemo`，
 2. 在服务器执行：
 
 ```bash
-sudo -u nynu /opt/nynu-campus/venv/bin/python \
+sudo -u nynu /opt/nynu-campus/venv313/bin/python \
   /opt/nynu-campus/promote_device.py promote ABC-234 --role admin
 ```
 
@@ -129,20 +133,30 @@ https://cat.example.com/nynu/admin/devices
 ├── service.sqlite3
 ├── update.json
 └── cats/
-    ├── original/     原图
-    ├── preview/      1600 预览
+    ├── original/     原图，唯一长期保留的母版
     ├── thumb/        600 方形缩略图
-    ├── browse/       1080 浏览图
-    ├── view/         360 首帧浏览图缓存
-    └── covers/       猫咪自定义封面
+    ├── browse/       1080 WebP 浏览图
+    ├── view/         360 WebP 首帧/网格图
+    └── covers/       猫咪封面（WebP 派生）
 ```
 
-这些目录必须归 `nynu` 用户所有：
+这些目录必须归 `nynu` 用户所有，并允许 Nginx 读取派生图：
 
 ```bash
 sudo chown -R nynu:nynu /var/lib/nynu-campus
-sudo chmod 700 /var/lib/nynu-campus
+sudo chmod 755 /var/lib/nynu-campus /var/lib/nynu-campus/cats
+sudo chmod 755 /var/lib/nynu-campus/cats/view \
+  /var/lib/nynu-campus/cats/browse /var/lib/nynu-campus/cats/covers
 ```
+
+## 图片规则
+
+- 原图：JPEG，不转 WebP，不覆盖
+- `view/`：360px 长边 WebP q78，从原图生成
+- `browse/`：1080px 长边 WebP q80，从原图生成
+- `covers/`：160px WebP
+- 不再生成或依赖 1600px preview
+- 每张图只生成一次，请求阶段只读文件
 
 ## OTA 发布
 
@@ -186,13 +200,13 @@ App 请求 `/v1/update` 时会自动拼上 `/nynu`，所以清单里写 `/releas
 照片较多时，首次打开一张新猫会现场生成小图。部署后可以预生成：
 
 ```bash
-sudo -u nynu /opt/nynu-campus/venv/bin/python   /opt/nynu-campus/warm_caches.py
+sudo -u nynu /opt/nynu-campus/venv313/bin/python   /opt/nynu-campus/warm_caches.py
 ```
 
 同时生成 1080px 浏览图：
 
 ```bash
-sudo -u nynu /opt/nynu-campus/venv/bin/python   /opt/nynu-campus/warm_caches.py --browse
+sudo -u nynu /opt/nynu-campus/venv313/bin/python   /opt/nynu-campus/warm_caches.py --browse
 ```
 
 缓存目录：
@@ -208,7 +222,7 @@ sudo -u nynu /opt/nynu-campus/venv/bin/python   /opt/nynu-campus/warm_caches.py 
 # 在仓库的新版本目录
 sudo install -m 644 server/campus_service.py /opt/nynu-campus/campus_service.py
 sudo install -m 644 server/promote_device.py /opt/nynu-campus/promote_device.py
-sudo /opt/nynu-campus/venv/bin/pip install -q -r server/requirements.txt
+sudo /opt/nynu-campus/venv313/bin/pip install -q -r server/requirements.txt
 sudo systemctl restart nynu-campus
 ```
 

@@ -15,6 +15,7 @@
     uploadBusy: false,
     gallery: {},
     galleryBusy: {},
+    galleryPrefetch: {},
     galleryLoading: {},
     galleryTotal: {},
     galleryNext: {},
@@ -299,8 +300,8 @@
       cat_id: catId, total: state.galleryTotal[catId], next: state.galleryNext[catId],
       revision: state.galleryRevision[catId],
       note: state.serverNotes[catId] || "",
-      photos: state.gallery[catId].map(({id, url, caption, view, likes, liked}) =>
-        ({id, url, caption, view, likes, liked})),
+      photos: state.gallery[catId].map(({id, url, caption, browse, likes, liked}) =>
+        ({id, url, caption, browse, likes, liked})),
     };
     try {
       const db = await galleryDb();
@@ -432,20 +433,15 @@
         });
         await clearPreviewCache();
       }
-      localStorage.removeItem(CATALOG_CACHE_KEY);
-      state.catalogCleared = true;
-      state.catalogAt = 0;
-      state.catalogBusy = null;
-      state.catalogItems = null;
       state.gallery = {};
       state.galleryBusy = {};
+      state.galleryPrefetch = {};
       state.galleryLoading = {};
       state.galleryTotal = {};
       state.galleryNext = {};
       state.galleryRevision = {};
       state.galleryError = {};
       state.serverNotes = {};
-      seed.splice(0, seed.length, ...bundledCats.map((cat) => ({...cat})));
       if (form?.isConnected && $("dialog").open) closeSheet();
       if (tab === "cats") {
         if (state.mode === "detail") {
@@ -454,7 +450,7 @@
         }
         render();
       }
-      notice("咪咪缓存已清除");
+      notice("照片缓存已清除，猫目录已保留");
     } catch {
       formBusy(form, false, "缓存清除失败，请重试");
     } finally {
@@ -897,6 +893,21 @@
 
   function loadGallery(catId, mode = "open") {
     if (!catId || state.cacheClearing) return;
+    if (mode === "open" && state.galleryPrefetch[catId]) {
+      const job = state.galleryPrefetch[catId];
+      if (Date.now() - job.at > 15000) {
+        delete state.galleryPrefetch[catId];
+      } else {
+        return job.done.then(() => {
+          if (job.usable && state.gallery[catId]?.length) {
+            delete state.galleryPrefetch[catId];
+            return;
+          }
+          delete state.galleryPrefetch[catId];
+          return loadGallery(catId, mode);
+        });
+      }
+    }
     if (state.galleryBusy[catId]) return state.galleryBusy[catId].done;
     const cat = seed.find((item) => item.id === catId);
     if (!cat || (mode === "more" && state.galleryNext[catId] == null)) return;
@@ -904,6 +915,54 @@
     state.galleryBusy[catId] = request;
     request.done = fetchGallery(cat, request);
     return request.done;
+  }
+
+  async function prefetchCatGallery(catId) {
+    if (!catId || state.cacheClearing || state.open === catId ||
+        state.gallery[catId]?.length || state.galleryBusy[catId] ||
+        state.galleryPrefetch[catId]) return;
+    const cat = seed.find((item) => item.id === catId);
+    if (!cat) return;
+    const generation = state.cacheGeneration;
+    const job = {at: Date.now(), usable: false, done: null};
+    state.galleryPrefetch[catId] = job;
+    job.done = (async () => {
+      try {
+        const reply = await service("catGallery", {
+          token: device.token, cat_id: catId, offset: 0,
+          limit: GALLERY_FIRST_PAGE_SIZE,
+        });
+        if (!Array.isArray(reply?.photos)) throw new Error("gallery");
+        if (state.cacheGeneration !== generation) return;
+        const incoming = reply.photos.filter((item) => item.thumb).map((item) => ({
+          url: item.thumb,
+          browse: item.browse || item.view || "",
+          id: item.photo_id,
+          caption: item.caption || "",
+          likes: Number(item.likes) || 0,
+          liked: !!item.liked,
+        }));
+        const total = Number(reply.total) || 0;
+        const next = Number(reply.next_offset) > 0 ? Number(reply.next_offset) : null;
+        state.gallery[catId] = incoming;
+        state.galleryTotal[catId] = total;
+        state.galleryNext[catId] = next;
+        state.galleryRevision[catId] = reply.photo_revision;
+        state.serverNotes[catId] = reply.note || "";
+        state.galleryError[catId] = "";
+        job.usable = incoming.length > 0;
+        writeGalleryCache(catId);
+        if (state.open === catId && tab === "cats") {
+          updateDetailGallery(catId, incoming, description(cat), false);
+          markGallerySeen(catId, total);
+        }
+        if (incoming[0]?.url) decodePhoto(incoming[0].url).catch(() => {});
+      } catch {
+        job.usable = false;
+        if (state.galleryPrefetch[catId] === job) delete state.galleryPrefetch[catId];
+      }
+    })();
+    return job.done;
   }
 
   async function fetchGallery(cat, request) {
@@ -926,7 +985,7 @@
       if (mode === "open" && !state.gallery[catId]) {
         const cached = await readGalleryCache(catId);
         if (state.galleryBusy[catId] !== request) return;
-        if (Array.isArray(cached?.photos) && cached.photos.every((item) => item.view)) {
+        if (Array.isArray(cached?.photos) && cached.photos.every((item) => item.browse)) {
           state.gallery[catId] = cached.photos;
           state.galleryTotal[catId] = Number(cached.total) || cached.photos.length;
           state.galleryRevision[catId] = cached.revision;
@@ -958,12 +1017,12 @@
       const incoming = reply.photos.filter((item) => item.thumb).map((item) => {
         const existing = oldById.get(item.photo_id);
         const caption = item.caption || "";
-        const view = item.view || item.thumb;
+        const browse = item.browse || item.view || "";
         const likes = Number(item.likes) || 0;
         const liked = !!item.liked;
-        return existing?.url === item.thumb && existing.caption === caption && existing.view === view
+        return existing?.url === item.thumb && existing.caption === caption && existing.browse === browse
           ? {...existing, likes, liked}
-          : {url: item.thumb, view, id: item.photo_id, caption, likes, liked};
+          : {url: item.thumb, browse, id: item.photo_id, caption, likes, liked};
       });
       const total = Number(reply.total) || 0;
       const next = Number(reply.next_offset) > offset ? Number(reply.next_offset) : null;
@@ -1320,28 +1379,15 @@
 
   async function loadPreviewItem(view, index) {
     const item = view.items[index];
-    if (!item?.id || item.preview || item.full || item.previewLoading) return;
+    if (!item?.id || item.preview || item.full || item.previewLoading || !item.browse) return;
     item.previewLoading = true;
-    const revision = state.galleryRevision[view.catId] || "";
     try {
-      const cached = await readPreviewCache(item.id, revision);
-      if (cached && state.viewer === view && view.items[index] === item) {
-        item.preview = cached;
-        if (!view.motion && !view.gestureActive) {
-          const image = view.slides.get(index);
-          if (image?.isConnected && !item.full) image.src = cached;
-        }
-        return;
-      }
-      const reply = await service("catPreview", { token: device.token, photo_id: item.id });
-      if (!reply?.image || !view.track.isConnected || state.viewer !== view) return;
-      await decodePhoto(reply.image);
+      await decodePhoto(item.browse);
       if (state.viewer !== view || view.items[index] !== item) return;
-      item.preview = reply.image;
-      writePreviewCache(item.id, revision, reply.image);
+      item.preview = item.browse;
       if (!view.motion && !view.gestureActive) {
         const image = view.slides.get(index);
-        if (image?.isConnected && !item.full) image.src = reply.image;
+        if (image?.isConnected && !item.full) image.src = item.browse;
       }
     } catch {}
     finally {
@@ -1471,7 +1517,7 @@
     const previous = new Map(oldItems.filter((item) => item.id).map((item) => [item.id, item]));
     const items = gallery.map((item) => {
       const old = previous.get(item.id);
-      return old?.url === item.url && old.caption === item.caption ? old : {...item};
+      return old?.url === item.url && old.caption === item.caption && old.browse === item.browse ? old : {...item};
     });
     if (view.cover) items.unshift(oldItems[0]);
     view.gallery = gallery;
@@ -1520,13 +1566,13 @@
         slide.style.left = (index * 100) + "%";
         slide.alt = item.label || view.title;
         slide.decoding = "async";
-        slide.src = item.full || item.preview || item.view || item.url;
+        slide.src = item.full || item.preview || item.url;
         view.track.append(slide);
         view.slides.set(index, slide);
       }
-      if (slide.getAttribute("src") !== (item.full || item.preview || item.view || item.url) &&
+      if (slide.getAttribute("src") !== (item.full || item.preview || item.url) &&
           !view.motion && !view.gestureActive) {
-        slide.src = item.full || item.preview || item.view || item.url;
+        slide.src = item.full || item.preview || item.url;
       }
       slide.setAttribute("aria-hidden", String(index !== view.index));
     }
@@ -1855,15 +1901,87 @@
       return;
     }
     if (name.startsWith("cat-open-")) {
-      state.open = name.slice("cat-open-".length);
-      state.noteStatus = "";
-      state.uploadStatus = "";
-      state.detailSeen = Object.hasOwn(state.seen, state.open) ? state.seen[state.open] : undefined;
-      state.detailNewCount = 0;
-      leaveList("detail", name);
-      loadGallery(state.open);
+      const catId = name.slice("cat-open-".length);
+      const openDetail = () => {
+        state.open = catId;
+        state.noteStatus = "";
+        state.uploadStatus = "";
+        state.detailSeen = Object.hasOwn(state.seen, catId) ? state.seen[catId] : undefined;
+        state.detailNewCount = 0;
+        leaveList("detail", name);
+        loadGallery(catId);
+      };
+      const source = $("main").querySelector(`[data-act="${name}"] .cat-thumb`);
+      if (typeof document.startViewTransition !== "function" || !source) {
+        openDetail();
+        return;
+      }
+      source.style.viewTransitionName = "cat-cover";
+      const transition = document.startViewTransition(() => {
+        openDetail();
+        const target = $("main").querySelector('[data-act="cat-view-cover-photo"] img');
+        if (target) target.style.viewTransitionName = "cat-cover";
+      });
+      transition.finished.finally(() => {
+        source.style.viewTransitionName = "";
+        const target = $("main").querySelector('[data-act="cat-view-cover-photo"] img');
+        if (target) target.style.viewTransitionName = "";
+      });
     }
   }
+
+  let prefetchGesture = null;
+
+  function cancelPrefetchGesture() {
+    if (prefetchGesture?.timer) clearTimeout(prefetchGesture.timer);
+    prefetchGesture = null;
+  }
+
+  function prefetchCardAt(target) {
+    if (tab !== "cats" || state.mode !== "list") return "";
+    const card = target?.closest?.(".cat-card");
+    const act = card?.dataset.act || "";
+    return act.startsWith("cat-open-") ? act.slice("cat-open-".length) : "";
+  }
+
+  function startPrefetchGesture(event) {
+    if (event.button > 0) return;
+    const catId = prefetchCardAt(event.target);
+    if (!catId) return;
+    cancelPrefetchGesture();
+    const gesture = {id: event.pointerId, x: event.clientX, y: event.clientY, catId,
+      moved: false, fired: false, timer: null};
+    gesture.timer = setTimeout(() => {
+      if (prefetchGesture !== gesture || gesture.moved) return;
+      gesture.fired = true;
+      prefetchCatGallery(gesture.catId);
+    }, 140);
+    prefetchGesture = gesture;
+  }
+
+  function movePrefetchGesture(event) {
+    const gesture = prefetchGesture;
+    if (!gesture || event.pointerId !== gesture.id || gesture.moved) return;
+    if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 8) {
+      gesture.moved = true;
+      if (gesture.timer) clearTimeout(gesture.timer);
+      prefetchGesture = null;
+    }
+  }
+
+  function finishPrefetchGesture(event, cancelled = false) {
+    const gesture = prefetchGesture;
+    if (!gesture || event.pointerId !== gesture.id) return;
+    if (gesture.timer) clearTimeout(gesture.timer);
+    if (!cancelled && !gesture.moved && !gesture.fired) prefetchCatGallery(gesture.catId);
+    prefetchGesture = null;
+  }
+
+  document.addEventListener("pointerdown", startPrefetchGesture, {passive: true});
+  document.addEventListener("pointermove", movePrefetchGesture, {passive: true});
+  document.addEventListener("pointerup", (event) => finishPrefetchGesture(event), {passive: true});
+  document.addEventListener("pointercancel", (event) => finishPrefetchGesture(event, true), {passive: true});
+  document.addEventListener("scroll", cancelPrefetchGesture, {capture: true, passive: true});
 
   function updateSearch(value) {
     const viewport = $("main").querySelector(".cat-swipe");

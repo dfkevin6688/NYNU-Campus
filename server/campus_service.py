@@ -24,6 +24,13 @@ DB = os.environ.get("NYNU_DB", "nynu-service.sqlite3")
 ADMIN = os.environ.get("NYNU_ADMIN_PASSWORD", "")
 RELEASE = Path(os.environ.get("NYNU_UPDATE_MANIFEST", "update.json"))
 CAT_DIR = Path(os.environ.get("NYNU_CAT_DIR", "/var/lib/nynu-campus/cats"))
+MEDIA_PREFIX = os.environ.get("NYNU_MEDIA_PREFIX", "/nynu/media").rstrip("/")
+MEDIA_VERSION = os.environ.get("NYNU_MEDIA_VERSION", "").strip()
+RATE_LIMIT_DISABLED = os.environ.get("NYNU_RATE_LIMIT_DISABLED", "0") == "1"
+_MEDIA_VERSION_PREFIX = (MEDIA_VERSION + "-") if MEDIA_VERSION else ""
+_PUBLIC_ORIGIN = urlsplit(os.environ.get("NYNU_ORIGIN", ""))
+MEDIA_BASE = ("%s://%s%s" % (_PUBLIC_ORIGIN.scheme, _PUBLIC_ORIGIN.netloc, MEDIA_PREFIX)
+              if _PUBLIC_ORIGIN.scheme and _PUBLIC_ORIGIN.netloc else MEDIA_PREFIX)
 DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
 BEIJING = timezone(timedelta(hours=8))
 MODULES = frozenset({"home", "grid", "tasks", "profile", "grades", "exams", "power", "library", "water", "ujing", "trajectory", "curriculum", "cats", "sportsGrades"})
@@ -139,12 +146,16 @@ CREATE TABLE IF NOT EXISTS appeals (
 
 class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
+    request_queue_size = 128
 
 
 @contextmanager
 def database():
     conn = sqlite3.connect(DB, timeout=8)
     try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         with conn:
             yield conn
     finally:
@@ -636,18 +647,64 @@ def grid_thumb_data(path, photo_id):
 
 def view_thumb_data(path, photo_id):
     """Aspect-preserving tiny image for the viewer's first paint."""
-    cached = CAT_DIR / "view" / (photo_id + ".jpg")
-    if cached.is_file():
-        return thumb_data(cached)
+    asset = view_asset(path, photo_id)
+    return webp_data(asset) if asset else ""
+
+
+def webp_data(path):
+    try:
+        return "data:image/webp;base64," + base64.b64encode(Path(path).read_bytes()).decode()
+    except OSError:
+        return ""
+
+
+def ensure_webp(source, target, max_side, quality):
+    """Generate a cache file once; never overwrite the source."""
+    if target.is_file() and target.stat().st_size > 0:
+        return True
+    temporary = None
     try:
         from PIL import Image
-        image = Image.open(path).convert("RGB")
-        image.thumbnail((360, 360), getattr(Image, "Resampling", Image).LANCZOS)
-        cached.parent.mkdir(parents=True, exist_ok=True)
-        image.save(cached, "JPEG", quality=78, optimize=True)
-        return thumb_data(cached)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        image = Image.open(source).convert("RGB")
+        image.thumbnail((max_side, max_side), getattr(Image, "Resampling", Image).LANCZOS)
+        temporary = target.with_name(target.name + ".%d.%d.tmp" % (os.getpid(), threading.get_ident()))
+        image.save(temporary, "WEBP", quality=quality, method=6)
+        os.replace(temporary, target)
+        return True
     except Exception:
-        return ""
+        if temporary:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+        return False
+
+
+def view_asset(path, photo_id):
+    target = CAT_DIR / "view" / (photo_id + ".webp")
+    return target if ensure_webp(path, target, 360, 78) else None
+
+
+def browse_asset(path, photo_id):
+    target = CAT_DIR / "browse" / (photo_id + ".webp")
+    return target if ensure_webp(path, target, 1080, 80) else None
+
+
+def media_url(kind, photo_id, revision):
+    return "%s/%s/%s.webp?v=%s%s" % (MEDIA_BASE, kind, photo_id, _MEDIA_VERSION_PREFIX, revision)
+
+
+def cover_asset(path, cat_id):
+    target = CAT_DIR / "covers" / (cat_id + ".webp")
+    return target if ensure_webp(path, target, 160, 80) else None
+
+
+def invalidate_cover(cat_id):
+    try:
+        (CAT_DIR / "covers" / (cat_id + ".webp")).unlink()
+    except OSError:
+        pass
 
 
 def cover_data(path):
@@ -728,6 +785,7 @@ def save_cat_photo(db, token, cat_id, cat_name, image_value, caption=""):
     db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,"
                "quorum,created_at) VALUES(?,?,?,?,?,?,?)",
                (task_id, "photo", photo_id, cat_id, "pending", 5, stamp))
+    invalidate_cover(cat_id)
     return {"photo_id": photo_id, "task_id": task_id, "status": "pending",
             "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
 
@@ -809,6 +867,9 @@ def save_import_photo(db, data):
                    (photo_id, cat_id, "bulk-import", str(original_path), str(thumb_path),
                     "单猫确认压缩导入", "approved", stamp, stamp))
     invalidate_browse(photo_id)
+    invalidate_cover(cat_id)
+    view_asset(str(original_path), photo_id)
+    browse_asset(str(original_path), photo_id)
     return {"photo_id": photo_id, "status": "replaced" if exists else "approved"}
 
 
@@ -860,7 +921,8 @@ def cat_catalog(db, token, known=None, cover_ids=None):
                 "updated_at": updated_at or "", "description": description,
                 "photo_revision": photo_revision, "revision": revision, "cover_revision": cover_revision}
         if known is None:
-            item["cover"] = cover_data(source) if source else ""
+            asset = cover_asset(source, cat_id) if source else None
+            item["cover"] = media_url("covers", cat_id, revision) if asset else ""
             cats.append(item)
         else:
             previous, old_count = known.get(cat_id, ("", 0))
@@ -906,34 +968,29 @@ def cat_preview(db, token, photo_id):
         raise ValueError("device blocked")
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
-    row = db.execute("SELECT preview_path,original_path FROM cat_photos WHERE photo_id=? AND status='approved'",
+    row = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=? AND status='approved'",
                      (photo_id,)).fetchone()
     if not row:
         raise ValueError("photo")
-    path = Path(row[0] or row[1])
+    path = Path(row[0])
     if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
         raise ValueError("photo")
     return {"image": browse_preview_data(path, photo_id)}
 
 
 def browse_preview_data(path, photo_id):
-    """1080px browsing image, cached outside the immutable originals."""
-    from PIL import Image
-    browse = CAT_DIR / "browse" / (photo_id + ".jpg")
-    if not browse.is_file():
-        browse.parent.mkdir(parents=True, exist_ok=True)
-        image = Image.open(path).convert("RGB")
-        image.thumbnail((1080, 1080), getattr(Image, "Resampling", Image).LANCZOS)
-        image.save(browse, "JPEG", quality=87, optimize=True)
-    return thumb_data(browse)
+    """Legacy /v1/cats/preview response: WebP bytes as a data URL."""
+    asset = browse_asset(path, photo_id)
+    return webp_data(asset) if asset else ""
 
 
 def invalidate_browse(photo_id):
     for folder in ("browse", "grid", "view"):
-        try:
-            (CAT_DIR / folder / (photo_id + ".jpg")).unlink()
-        except OSError:
-            pass
+        for suffix in (".jpg", ".webp"):
+            try:
+                (CAT_DIR / folder / (photo_id + suffix)).unlink()
+            except OSError:
+                pass
 
 
 def save_import_preview(db, data):
@@ -941,7 +998,9 @@ def save_import_preview(db, data):
     photo_id = data.get("photo_id")
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
-    if not db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND status='approved'", (photo_id,)).fetchone():
+    row = db.execute("SELECT cat_id FROM cat_photos WHERE photo_id=? AND status='approved'",
+                     (photo_id,)).fetchone()
+    if not row:
         raise ValueError("photo")
     preview = data.get("preview")
     thumb = data.get("thumb")
@@ -960,10 +1019,7 @@ def save_import_preview(db, data):
                 thumb_raw = None
     except Exception:
         raise ValueError("preview")
-    (CAT_DIR / "preview").mkdir(parents=True, exist_ok=True)
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
-    preview_path = CAT_DIR / "preview" / (photo_id + ".jpg")
-    preview_path.write_bytes(preview_raw)
     thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
     if thumb_raw:
         thumb_path.write_bytes(thumb_raw)
@@ -972,9 +1028,14 @@ def save_import_preview(db, data):
         image = Image.open(io.BytesIO(preview_raw)).convert("RGB")
         image.thumbnail((600, 600), getattr(Image, "Resampling", Image).LANCZOS)
         image.save(thumb_path, "JPEG", quality=88, optimize=True)
-    db.execute("UPDATE cat_photos SET preview_path=?,thumb_path=?,reviewed_at=? WHERE photo_id=?",
-               (str(preview_path), str(thumb_path), iso_now("microseconds"), photo_id))
+    db.execute("UPDATE cat_photos SET preview_path=NULL,thumb_path=?,reviewed_at=? WHERE photo_id=?",
+               (str(thumb_path), iso_now("microseconds"), photo_id))
     invalidate_browse(photo_id)
+    invalidate_cover(row[0])
+    source = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=?", (photo_id,)).fetchone()
+    source = source[0] if source and source[0] else ""
+    view_asset(source, photo_id)
+    browse_asset(source, photo_id)
     return {"photo_id": photo_id, "status": "preview"}
 
 
@@ -985,12 +1046,12 @@ def delete_cat_photo(db, token, photo_id, privileged=False):
             raise ValueError("admin")
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
-    row = db.execute("SELECT original_path,thumb_path,preview_path FROM cat_photos WHERE photo_id=?",
+    row = db.execute("SELECT original_path,thumb_path,preview_path,cat_id FROM cat_photos WHERE photo_id=?",
                      (photo_id,)).fetchone()
     if not row:
         raise ValueError("photo")
     base = CAT_DIR.resolve()
-    for value in row:
+    for value in row[:3]:
         if not value:
             continue
         path = Path(value).resolve()
@@ -1004,6 +1065,7 @@ def delete_cat_photo(db, token, photo_id, privileged=False):
     db.execute("DELETE FROM cat_photos WHERE photo_id=?", (photo_id,))
     db.execute("DELETE FROM cat_photo_likes WHERE photo_id=?", (photo_id,))
     invalidate_browse(photo_id)
+    invalidate_cover(row[3])
     return {"deleted": True, "photo_id": photo_id}
 
 
@@ -1030,6 +1092,7 @@ def save_cat_cover(db, token, cat_id, image_value):
     except Exception:
         raise ValueError("image")
     db.execute("UPDATE cats SET cover_path=? WHERE cat_id=?", (str(path), cat_id))
+    invalidate_cover(cat_id)
     return {"cat_id": cat_id, "cover": thumb_data(path)}
 
 
@@ -1078,8 +1141,19 @@ def cat_gallery(db, token, cat_id, offset=0, limit=6, revision=None):
         (digest, cat_id, limit, offset)).fetchall()
     note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
     next_offset = offset + len(rows) if offset + len(rows) < total else None
-    return {"photos": [{"photo_id": row[0], "thumb": view_thumb_data(row[3] or row[4], row[0]),
-                        "caption": row[2], "likes": row[5], "liked": bool(row[6])} for row in rows],
+    photos = []
+    for row in rows:
+        photo_id = row[0]
+        source = row[4] or row[3]
+        view_asset(source, photo_id)
+        browse_asset(source, photo_id)
+        photos.append({
+            "photo_id": photo_id,
+            "thumb": media_url("view", photo_id, photo_revision),
+            "browse": media_url("browse", photo_id, photo_revision),
+            "caption": row[2], "likes": row[5], "liked": bool(row[6]),
+        })
+    return {"photos": photos,
             "note": note[0] if note else "", "total": total, "offset": offset,
             "next_offset": next_offset, "photo_revision": photo_revision}
 
@@ -1194,6 +1268,14 @@ def vote_review(db, token, task_id, vote):
         if target_type == "photo":
             db.execute("UPDATE cat_photos SET status=?,reviewed_at=? WHERE photo_id=?",
                        (decision, iso_now(), target))
+            if decision == "approved":
+                photo = db.execute("SELECT cat_id,original_path,preview_path FROM cat_photos WHERE photo_id=?",
+                                   (target,)).fetchone()
+                if photo:
+                    source = photo[1] or photo[2]
+                    view_asset(source, target)
+                    browse_asset(source, target)
+                    invalidate_cover(photo[0])
         elif target_type == "note":
             db.execute("UPDATE cat_note_revisions SET status=?,reviewed_at=? WHERE revision_id=?",
                        (decision, iso_now(), target))
@@ -1314,11 +1396,13 @@ class Handler(BaseHTTPRequestHandler):
                              "/v1/device", "/v1/cats/photos", "/v1/cats/gallery", "/v1/cats/note",
                              "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover"):
                 return self.error(404)
-            quota = {"/admin/review": 80, "/v1/suggestions": 8, "/v1/cats/photos": 6,
-                     "/v1/cats/note": 10, "/v1/cats/catalog": 60, "/v1/cats/updates": 60, "/v1/cats/photo": 120,
-                     "/v1/cats/preview": 120, "/v1/cats/photo/delete": 30, "/v1/cats/like": 60, "/v1/appeals": 8,
-                     "/v1/review/vote": 60, "/v1/admin/import": 2000, "/v1/admin/preview": 2000, "/v1/admin/cover": 120}.get(route, 20)
-            if self.limited(quota): return self.error(429)
+            quota = {"/admin/review": 120, "/v1/suggestions": 24, "/v1/cats/photos": 12,
+                     "/v1/cats/note": 30, "/v1/cats/catalog": 120, "/v1/cats/updates": 120,
+                     "/v1/cats/photo": 240, "/v1/cats/preview": 240, "/v1/cats/gallery": 60,
+                     "/v1/cats/photo/delete": 60, "/v1/cats/like": 120, "/v1/appeals": 24,
+                     "/v1/review/vote": 120, "/v1/admin/import": 2000, "/v1/admin/preview": 2000,
+                     "/v1/admin/cover": 240}.get(route, 40)
+            if not RATE_LIMIT_DISABLED and self.limited(quota): return self.error(429)
             size = int(self.headers.get("Content-Length", "0"))
             max_size = 7 * 1024 * 1024 if route in ("/v1/cats/photos", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover") else 24000
             if not 0 < size <= max_size: return self.error(413)

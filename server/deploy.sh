@@ -55,24 +55,28 @@ fi
 
 install -d -m 755 "$APP"
 install -d -m 755 "$WWW"
-install -d -m 700 -o nynu -g nynu "$DATA"
-install -d -m 700 -o nynu -g nynu \
+install -d -m 755 -o nynu -g nynu "$DATA"
+install -d -m 755 -o nynu -g nynu \
   "$DATA/cats" "$DATA/cats/original" "$DATA/cats/preview" \
   "$DATA/cats/thumb" "$DATA/cats/browse" "$DATA/cats/view" "$DATA/cats/covers"
 
 install -m 644 "$SCRIPT_DIR/campus_service.py" "$APP/campus_service.py"
+install -m 644 "$SCRIPT_DIR/wsgi.py" "$APP/wsgi.py"
+install -m 644 "$SCRIPT_DIR/gunicorn.conf.py" "$APP/gunicorn.conf.py"
 install -m 644 "$SCRIPT_DIR/promote_device.py" "$APP/promote_device.py"
 install -m 644 "$SCRIPT_DIR/warm_caches.py" "$APP/warm_caches.py"
 install -m 644 "$SCRIPT_DIR/requirements.txt" "$APP/requirements.txt"
 install -m 644 "$SCRIPT_DIR/nynu-campus.service" /etc/systemd/system/nynu-campus.service
 
-if [[ -x "$APP/venv/bin/python" ]]; then
-  "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"
-else
-  python3 -m venv "$APP/venv"
-  "$APP/venv/bin/pip" install -q --upgrade pip
-  "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+if command -v python3.13 >/dev/null 2>&1; then
+  PYTHON_BIN=python3.13
 fi
+if [[ ! -x "$APP/venv313/bin/python" ]]; then
+  "$PYTHON_BIN" -m venv "$APP/venv313"
+fi
+"$APP/venv313/bin/pip" install -q --upgrade pip
+"$APP/venv313/bin/pip" install -q -r "$APP/requirements.txt"
 
 if [[ ! -f "$CONF" ]]; then
   ADMIN_PASSWORD="${NYNU_ADMIN_PASSWORD:-$(python3 -c 'import secrets; print(secrets.token_hex(24))')}"
@@ -97,7 +101,7 @@ sed -e "s/__DOMAIN__/$DOMAIN/g" -e "s/__PORT__/$PORT/g" \
   "$SCRIPT_DIR/nginx.conf" > /etc/nginx/conf.d/nynu-campus.conf
 nginx -t
 chown -R nynu:nynu "$DATA"
-chmod 700 "$DATA"
+chmod 755 "$DATA" "$DATA/cats" "$DATA/cats/view" "$DATA/cats/browse" "$DATA/cats/covers"
 systemctl daemon-reload
 systemctl enable --now nginx
 systemctl enable --now nynu-campus

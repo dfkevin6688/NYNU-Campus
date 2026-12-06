@@ -11,7 +11,8 @@ Group=nynu
 WorkingDirectory=/opt/nynu-campus
 EnvironmentFile=/etc/nynu-campus.conf
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/nynu-campus/venv/bin/python /opt/nynu-campus/campus_service.py
+Environment=PYTHONPATH=/opt/nynu-campus
+ExecStart=/opt/nynu-campus/venv313/bin/gunicorn --config /opt/nynu-campus/gunicorn.conf.py wsgi:app
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=yes
