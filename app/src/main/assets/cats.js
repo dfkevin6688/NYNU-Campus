@@ -9,7 +9,12 @@
     mode: "list",
     reviewLoading: false,
     reviewTask: null,
+    reviewPending: 0,
     reviewMessage: "",
+    reviewReferenceBusy: false,
+    reviewPrefetch: null,
+    reviewPrefetchAt: 0,
+    reviewPrefetchPromise: null,
     voteBusy: false,
     uploadStatus: "",
     uploadBusy: false,
@@ -34,6 +39,7 @@
     seen: {},
     detailSeen: undefined,
     detailNewCount: 0,
+    detailPreview: "",
     catalogBusy: null,
     catalogItems: null,
     catalogVersion: "",
@@ -51,9 +57,27 @@
     rankingPrefetched: false,
     detailVoteLoading: false,
     detailVoteError: "",
+    mySubmissions: null,
+    mySubmissionsLoading: false,
+    mySubmissionsError: "",
+    submissionCancelling: false,
   };
+  const REVIEW_CACHE_MS = 30000;
   const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
   const MAX_UPLOAD_DIMENSION = 8000;
+  const catPageCache = new Map();
+  const preloadedCatImages = new Set();
+  function clearCatPageCache() { catPageCache.clear(); }
+  function primeCatImages() {
+    for (const cat of seed) {
+      const src = cat.photo || cat.serverCover;
+      if (!src || preloadedCatImages.has(src)) continue;
+      preloadedCatImages.add(src);
+      const image = new Image();
+      image.decoding = "async";
+      image.src = src;
+    }
+  }
   const RANKING_CACHE_KEY = "nynu-cat-ranking-v1";
   const RANKING_CACHE_MS = 10 * 60 * 1000;
   const rankingDay = () => new Intl.DateTimeFormat("en-CA", {timeZone: "Asia/Shanghai"}).format(new Date());
@@ -209,6 +233,8 @@
       if (item.name) local.name = item.name;
       if (item.status && item.status !== "pending") local.status = item.status;
     }
+    clearCatPageCache();
+    primeCatImages();
   }
   let galleryConnection;
   function galleryDb() {
@@ -340,6 +366,7 @@
       if (device.legacyToken) payload.legacy_token = device.legacyToken;
       const reply = await service("device", payload);
       device.role = reply?.role || "user";
+      if (tab === "cats") render();
       if (reply?.code && reply.code !== device.code) {
         device.code = reply.code;
         window.catsDeviceCode = reply.code;
@@ -492,11 +519,14 @@
 
   function photo(cat, className) {
     const source = cat.photo || cat.serverCover;
-    if (source) return '<img class="' + className + '" src="' + esc(source) + '" alt="' + esc(cat.name) + '" loading="lazy">';
+    if (source) return '<img class="' + className + '" src="' + esc(source) + '" alt="' +
+      esc(cat.name) + '" loading="' + (className === "cat-thumb" ? "eager" : "lazy") + '" decoding="async">';
     return '<div class="' + className + ' cat-letter">' + icon("cats") + "</div>";
   }
 
   function catListContent(filter = state.filter) {
+    const cacheable = !state.query.trim();
+    if (cacheable && catPageCache.has(filter)) return catPageCache.get(filter);
     const rows = filtered(filter).sort((a, b) => Number(!!b.photo) - Number(!!a.photo));
     const cards = rows.map((cat) => {
       const added = newPhotoCount(cat);
@@ -514,10 +544,12 @@
     const count = filter === "campus" && !state.query ? "" :
       `<div class="cat-result"><span role="status">共 ${rows.length} 只</span>
         ${state.query ? btn("清空搜索", "cat-clear", "cat-clear") : ""}</div>`;
-    return `${count}${cards ? `<div class="cat-grid">${cards}</div>` :
+    const html = `${count}${cards ? `<div class="cat-grid">${cards}</div>` :
         `<div class="cat-empty"><strong>${state.query.trim() ? "没有找到这只猫" :
           filter === "followed" ? "还没有关注的猫" : "这个分类暂无档案"}</strong>
         ${elsewhere ? btn("在全部猫中查看", "cat-filter-all") : ""}</div>`}`;
+    if (cacheable) catPageCache.set(filter, html);
+    return html;
   }
   window.catListContent = catListContent;
   window.catStateFilter = () => state.filter;
@@ -526,6 +558,7 @@
   };
 
   function listPage() {
+    prefetchReview();
     void prefetchRanking();
     const count = seed.filter((cat) => cat.status === "campus").length;
     return `<section class="cat-page">
@@ -741,9 +774,9 @@
   }
 
   function reviewPage() {
-    const head = catHeading("公审", "cat-review-back");
+    const head = `<div class="cat-review-top">${btn("‹ 返回咪咪", "cat-review-back", "cat-review-back")}<button type="button" class="cat-review-help" data-act="cat-review-help">公审说明</button></div>`;
     const task = state.reviewTask;
-    if (state.reviewLoading || !task) {
+    if (!task) {
       const message = state.reviewLoading ? "正在加载待审内容…" : state.reviewMessage || "暂时没有待审内容";
       const button = state.reviewLoading ? "" : state.reviewMessage
         ? btn("重试", "cat-review-retry") : btn("去看猫", "cat-review-back");
@@ -751,25 +784,56 @@
         <div class="cat-empty" role="status"><strong>${esc(message)}</strong>${button}</div></section>`;
     }
     const note = task.kind === "note";
-    const heading = note ? "这条介绍可以发布吗？" : "这张是它吗？";
+    const appeal = task.kind === "appeal";
+    const own = !!task.own;
+    const voteDisabled = state.reviewLoading || state.voteBusy || own;
+    const heading = appeal ? "这条纠错成立吗？" : note ? "这条介绍可以发布吗？" : "这张是它吗？";
     const reference = reviewReference(task);
+    const references = Array.isArray(task.references) && task.references.length
+      ? task.references
+      : (reference ? [{photo_id: "", thumb: reference}] : []);
+    const reasonLabel = {
+      name: "名字或别名有误", photo: "照片不是这只猫", status: "状态有误",
+      duplicate: "重复档案", copyright: "侵权或不想展示", other: "其他",
+    }[task.reason_type] || "信息有误";
+    const referenceGrid = references.length
+      ? `<div class="cat-review-reference-grid">${references.map((item, index) =>
+          photoButton(item.thumb, "查看档案参考照 " + (index + 1), "cat-review-reference-" + index)).join("")}</div>`
+      : '<p class="cat-review-empty-ref">暂无参考照片</p>';
+    const moreReferences = Number(task.reference_total || 0) > references.length
+      ? `<button type="button" class="cat-review-more" data-act="cat-review-more-references"${state.reviewReferenceBusy ? " disabled" : ""}>${state.reviewReferenceBusy ? "正在加载…" : "更多参考照"}</button>` : "";
+    const compare = `<div class="cat-review-compare">
+      <div class="cat-review-main"><span class="cat-review-label">${appeal ? "被反馈照片" : "待审照片"}</span>
+        ${task.thumb ? photoButton(task.thumb, "查看待审照片", "cat-review-photo-0", "cat-review-main-photo", true) : '<p class="cat-review-empty-ref">没有随附照片</p>'}
+      </div>
+      <div class="cat-review-refs"><div class="cat-review-label">档案参考照 <em>${references.length}/${Number(task.reference_total || references.length)}</em>${moreReferences}</div>${referenceGrid}</div>
+    </div>`;
     const body = note
       ? '<div class="cat-note-diff"><div><span class="cat-kicker">原介绍</span><p>' + esc(task.old_text || "暂无介绍") +
         '</p></div><div><span class="cat-kicker">建议改为</span><p>' + esc(task.text || "") + "</p></div></div>"
-      : `<div class="cat-review-compare">
-        <div><span>待审照片</span>${photoButton(task.thumb, "查看待审照片", "cat-review-photo-0")}</div>
-        <div><span>档案参考照</span>${photoButton(reference, "查看档案参考照", "cat-review-photo-1")}</div>
-      </div>`;
-    return '<section class="cat-page cat-detail">' + head +
-      '<div class="cat-review-card"><div class="cat-review-body"><h2>' + esc(task.cat_name) + '</h2>' +
-      '<p class="cat-muted">' + heading + '</p></div>' + body +
-      '<div class="cat-review-body">' +
-      '<p class="cat-muted">已有 ' + Number(task.votes_for || 0) + ' 票确认 · ' + Number(task.votes_against || 0) + ' 票否定</p>' +
-      '<div class="cat-review-actions"><button type="button" class="cat-vote yes" data-act="cat-vote-yes"' + (state.voteBusy ? " disabled" : "") + '>' + (note ? "可以发布" : "是这只") + '</button>' +
-      '<button type="button" class="cat-vote no" data-act="cat-vote-no"' + (state.voteBusy ? " disabled" : "") + '>' + (note ? "不通过" : "不是这只") + '</button>' +
-      '<button type="button" class="cat-vote" data-act="cat-vote-skip"' + (state.voteBusy ? " disabled" : "") + '>认不出，跳过</button></div>' +
+      : compare;
+    const queue = state.reviewPending > 1
+      ? `<span class="cat-review-queue">还有 ${state.reviewPending} 条</span>` : "";
+    const side = `<div class="cat-review-side">${queue}
+      ${appeal ? `<p><span>问题</span>${esc(reasonLabel)}</p>
+        <p><span>说明</span>${esc(task.detail || "未填写")}</p>
+        ${task.suggest_name ? `<p><span>正确名字</span>${esc(task.suggest_name)}</p>` : ""}
+        ${task.suggest_status ? `<p><span>正确状态</span>${esc(statusLabel[task.suggest_status] || task.suggest_status)}</p>` : ""}` : ""}</div>`;
+    return '<section class="cat-page cat-detail cat-review-page">' + head +
+      '<div class="cat-review-card"><div class="cat-review-head"><div>' +
+      '<span class="cat-kicker">' + (appeal ? "信息纠错" : note ? "介绍修改" : "照片公审") + '</span>' +
+      '<h2>' + esc(task.cat_name) + '</h2><p>' + heading + '</p></div>' + side + '</div>' + body +
+      '<div class="cat-review-meta"><span>确认 <strong>' + Number(task.votes_for || 0) + '</strong></span>' +
+      '<span>否定 <strong>' + Number(task.votes_against || 0) + '</strong></span>' +
+      '<span>待审 <strong>' + state.reviewPending + '</strong></span></div>' +
+      (own ? '<p class="cat-review-message" role="status">这是你提交的内容，可以查看，不能投票。</p>' : "") +
+      (appeal && own ? '<button type="button" class="cat-review-cancel" data-act="cat-review-cancel-appeal">撤销这条纠错</button>' : "") +
+      '<div class="cat-review-actions"><button type="button" class="cat-vote yes" data-act="cat-vote-yes"' + (voteDisabled ? " disabled" : "") + '>' + (appeal ? "确认有问题" : note ? "可以发布" : "是这只") + '</button>' +
+      '<button type="button" class="cat-vote no" data-act="cat-vote-no"' + (voteDisabled ? " disabled" : "") + '>' + (appeal ? "没有问题" : note ? "不通过" : "不是这只") + '</button>' +
+      '<button type="button" class="cat-vote skip" data-act="cat-vote-skip"' + (voteDisabled ? " disabled" : "") + '>跳过</button></div>' +
+      (state.reviewLoading ? '<p class="cat-review-message" role="status">正在核对待审状态…</p>' : "") +
       (state.reviewMessage ? '<p class="cat-review-message" role="status">' + esc(state.reviewMessage) + "</p>" : "") +
-      '</div></div><p class="cat-foot">' + (note ? "介绍修改 3 票中 2 票确认通过。" : "票数达到 4 票确认/否定才自动决定；否则继续等待。") + '</p></section>';
+      '</div></section>';
   }
 
   function description(cat) {
@@ -779,8 +843,8 @@
 
   function detailCover(cat, gallery) {
     const cover = cat.photo || cat.serverCover;
-    const url = cover || gallery[0]?.url;
-    const className = "cat-detail-photo" + (cover ? "" : " cat-cover-fallback");
+    const url = cover || state.detailPreview || gallery[0]?.url;
+    const className = "cat-detail-photo" + (cover || state.detailPreview ? "" : " cat-cover-fallback");
     return url ? photoButton(url, "查看" + cat.name + "的封面", "cat-view-cover-photo", className, true)
       : '<div class="' + className + ' cat-letter">' + icon("cats") + "</div>";
   }
@@ -859,7 +923,7 @@
 
   function detailNote(note) {
     return `<section class="cat-panel"><div class="cat-panel-head"><h2>介绍</h2>
-      ${btn("编辑介绍", "cat-edit-note", "cat-textbtn")}</div><p class="cat-description">${esc(note || "暂无介绍，欢迎补充。")}</p></section>`;
+      ${btn("建议修改", "cat-edit-note", "cat-textbtn")}</div><p class="cat-description">${esc(note || "暂无介绍，欢迎补充。")}</p></section>`;
   }
 
   function detailPhotoCount(gallery, cat) {
@@ -891,7 +955,7 @@
     const gallery = state.gallery[cat.id] || [];
     const note = description(cat);
     return `<section class="cat-page cat-detail">
-      <div class="cat-subhead">${btn("‹ 返回咪咪", "cat-back")}</div>
+      <div class="cat-subhead cat-detail-top">${btn("‹ 返回咪咪", "cat-back")}<div class="cat-detail-top-actions">${btn("信息有误", "cat-appeal", "cat-detail-topbtn")}${device.role === "admin" ? '<button type="button" class="cat-admin-trigger" data-act="cat-admin-menu">管理</button>' : ""}</div></div>
       <section class="cat-detail-card">
         <div class="cat-detail-head">${detailCover(cat, gallery)}<div class="cat-detail-copy">
           <div class="cat-name-row"><h1>${esc(cat.name)}</h1>
@@ -906,10 +970,6 @@
       </section>
       <div class="cat-note-region">${detailNote(note)}</div>
       <div class="cat-photo-region">${detailPhotos(cat, gallery)}</div>
-      <div class="cat-detail-links">
-        ${btn("添加介绍", "cat-edit-note", "cat-textbtn cat-add-note" + (note ? " hidden" : ""))}
-        ${btn("信息有误", "cat-appeal", "cat-textbtn")}
-      </div>
       <input id="cat-photo-input" type="file" accept="image/*" hidden>
       ${state.uploadStatus ? `<p class="cat-review-message" role="status">${esc(state.uploadStatus)}</p>` : ""}
       ${state.noteStatus ? `<p class="cat-review-message" role="status">${esc(state.noteStatus)}</p>` : ""}
@@ -969,6 +1029,10 @@
   }
 
   function page() {
+    const reviewMode = state.mode === "review";
+    document.documentElement.classList.toggle("cat-review-lock", reviewMode);
+    document.body.classList.toggle("cat-review-lock", reviewMode);
+    if (reviewMode) window.scrollTo(0, 0);
     if (!state.cacheClearing && !$("main").querySelector(".cat-page")) {
       state.catalogCleared = false;
       if (Date.now() - state.catalogAt >= 60000) queueMicrotask(loadCatalog);
@@ -981,23 +1045,78 @@
     return detailPage();
   }
 
+  function reviewCacheFresh() {
+    return state.reviewPrefetch && Date.now() - state.reviewPrefetchAt < REVIEW_CACHE_MS;
+  }
+
+  function requestReview() {
+    if (state.reviewPrefetchPromise) return state.reviewPrefetchPromise;
+    const request = service("reviewNext", {token: device.token}).then(reply => {
+      if (state.reviewPrefetchPromise === request) {
+        state.reviewPrefetch = reply;
+        state.reviewPrefetchAt = Date.now();
+        const url = reply?.task?.thumb;
+        if (url && !url.startsWith("data:")) {
+          const image = new Image();
+          image.src = url;
+        }
+      }
+      return reply;
+    }).finally(() => {
+      if (state.reviewPrefetchPromise === request) state.reviewPrefetchPromise = null;
+    });
+    state.reviewPrefetchPromise = request;
+    return request;
+  }
+
+  function prefetchReview() {
+    if (!reviewCacheFresh()) requestReview().catch(() => {});
+  }
+
+  async function loadMoreReviewReferences() {
+    const task = state.reviewTask;
+    if (!task || state.reviewLoading || state.reviewReferenceBusy) return;
+    if (Array.isArray(task.references) && task.references.length >= Number(task.reference_total || 0)) return;
+    state.reviewReferenceBusy = true;
+    render();
+    try {
+      const reply = await service("reviewReferences", {
+        token: device.token, task_id: task.task_id, offset: Array.isArray(task.references) ? task.references.length : 0,
+      });
+      if (state.reviewTask !== task) return;
+      task.references = (task.references || []).concat(reply?.references || []);
+      task.reference_total = Number(reply?.total) || task.reference_total;
+    } catch (error) {
+      if (state.reviewTask === task) state.reviewMessage = error?.message || "参考照加载失败。";
+    } finally {
+      if (state.reviewTask === task) {
+        state.reviewReferenceBusy = false;
+        if (tab === "cats" && state.mode === "review") render();
+      }
+    }
+  }
+
   async function openReview() {
     const request = ++state.reviewRequest;
     state.mode = "review";
-    state.reviewTask = null;
-    state.reviewLoading = true;
     state.reviewMessage = "";
+    state.reviewReferenceBusy = false;
+    state.reviewTask = state.reviewPrefetch?.task || null;
+    state.reviewPending = Number(state.reviewPrefetch?.pending) || 0;
+    state.reviewLoading = !reviewCacheFresh();
     render();
+    if (!state.reviewLoading) return;
     try {
-      const reply = await service("reviewNext", { token: device.token });
+      const reply = await requestReview();
       if (state.reviewRequest !== request) return;
       state.reviewTask = reply?.task || null;
-      if (state.reviewTask?.kind === "photo" && !reviewReference(state.reviewTask)) loadGallery(state.reviewTask.cat_id);
+      state.reviewPending = Number(reply?.pending) || 0;
     } catch (error) {
       if (state.reviewRequest !== request) return;
       state.reviewMessage = error?.message === "当前安装包还未配置服务" ?
         error.message : "暂时无法读取公审内容，请稍后重试。";
       state.reviewTask = null;
+      state.reviewPending = 0;
     } finally {
       if (state.reviewRequest === request) {
         state.reviewLoading = false;
@@ -1007,7 +1126,11 @@
   }
 
   async function vote(value) {
-    if (!state.reviewTask || state.voteBusy) return;
+    if (!state.reviewTask || state.reviewLoading || state.voteBusy) return;
+    if (state.reviewTask.own) {
+      notice("这是你提交的内容，可以查看，不能投票");
+      return;
+    }
     state.voteBusy = true;
     state.reviewMessage = "";
     const task = state.reviewTask;
@@ -1017,6 +1140,9 @@
       const reply = await service("reviewVote", {
         token: device.token, task_id: task.task_id, vote: value,
       });
+      state.reviewPrefetch = null;
+      state.reviewPrefetchAt = 0;
+      state.reviewPrefetchPromise = null;
       if (state.reviewRequest !== request) return;
       notice(reply?.decision === "approved" ? "已通过，感谢确认。" :
         reply?.decision === "rejected" ? "已否决，感谢纠错。" : value === "skip" ? "已跳过" : "已记录");
@@ -1061,7 +1187,7 @@
     form.setAttribute("aria-busy", String(busy));
   }
 
-  function previewUpload(file) {
+  function previewUpload(file, direct = false) {
     const cat = seed.find((item) => item.id === state.open);
     if (!cat || state.uploadBusy) return;
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -1070,17 +1196,16 @@
     }
     if (state.upload) URL.revokeObjectURL(state.upload.url);
     const url = URL.createObjectURL(file);
-    state.upload = { cat, url };
-    openCatSheet("投稿给" + cat.name,
-      `<img class="cat-upload-preview" src="${esc(url)}" alt="投稿预览">
-        <p>授权照片可用于档案和识别训练。通过公审后公开展示。</p>
-        <label class="cat-field">在哪里拍到的<select id="cat-upload-location">
-          <option value="不确定">不确定</option><option value="东区">东区</option>
-          <option value="中区">中区</option><option value="西区">西区</option>
-          <option value="南区">南区</option><option value="北区">北区</option>
-          <option value="其他">其他</option></select></label>
+    state.upload = {cat, url, direct};
+    openCatSheet(direct ? "发布照片 · " + cat.name : "投稿给" + cat.name,
+      `<img class="cat-upload-preview" src="${esc(url)}" alt="照片预览">
+        <p>授权照片可用于档案和识别训练。${direct ? "发布后立即在相册公开。" : "通过公审后公开展示。"}</p>
+        <label class="cat-field">拍摄区域
+          ${choiceGroup("cat-upload-location", [["东区", "东区"], ["中区", "中区"], ["西区", "西区"]], "东区")}
+        </label>
         <input id="cat-repick-input" type="file" accept="image/*" hidden>`,
-      btn("重选", "cat-repick", "cat-action ghost") + btn("提交公审", "cat-confirm-upload", "cat-action"));
+      btn("重选", "cat-repick", "cat-action ghost") +
+      btn(direct ? "直接发布" : "提交公审", "cat-confirm-upload", "cat-action"));
   }
 
   function jpegBytes(dataUrl) {
@@ -1119,19 +1244,30 @@
 
   async function uploadPhoto() {
     if (!state.upload || state.uploadBusy) return;
-    const { cat, url } = state.upload;
+    const {cat, url, direct} = state.upload;
+    if (direct && device.role !== "admin") return;
     const form = $("sheet").querySelector(".cat-sheet");
     state.uploadBusy = true;
-    formBusy(form, true, "正在压缩并提交…");
+    formBusy(form, true, direct ? "正在直接发布…" : "正在压缩并提交…");
     try {
-      const location = document.getElementById("cat-upload-location")?.value || "不确定";
+      const location = choiceValue("cat-upload-location") || "东区";
       const reply = await service("catUpload", {
         token: device.token, cat_id: cat.id, cat_name: cat.name,
         caption: "拍摄区域：" + location, image: await compressedCatPhoto(url), raw: true,
+        direct,
       });
-      const message = reply?.status === "pending" ? "已提交，等待公审。" : "已提交。";
+      const published = reply?.status === "approved";
+      const message = published ? "已直接发布。" : "已提交，等待公审。";
       recordActivity(cat, "照片投稿", message);
-      if (form.isConnected) { closeSheet(); notice(message); }
+      state.mySubmissions = null;
+      if (form.isConnected) {
+        openCatSheet(published ? "已发布" : "已提交公审",
+          published
+            ? '<p>照片已直接发布到公开相册。</p><p class="cat-form-status">当前状态：已公开</p>'
+            : '<p>照片通过公审后会出现在公开相册。</p><p class="cat-form-status">当前状态：待公审</p>',
+          btn("查看我的投稿", "cat-mine", "cat-action"));
+        notice(message);
+      }
       if (state.open === cat.id) {
         state.uploadStatus = message;
         if (tab === "cats") render();
@@ -1316,13 +1452,142 @@
     }
   }
 
-  function editNote() {
+  function choiceGroup(id, options, selected) {
+    return `<div class="cat-choice-group" id="${esc(id)}" role="radiogroup">` +
+      options.map(([value, label]) => `<button type="button" role="radio" aria-checked="${value === selected}"
+        class="cat-choice${value === selected ? " active" : ""}" data-value="${esc(value)}">${esc(label)}</button>`).join("") +
+      "</div>";
+  }
+
+  function choiceValue(id) {
+    return document.querySelector(`#${id} .cat-choice.active`)?.dataset.value || "";
+  }
+
+  function adminStatusOptions(selected = "campus") {
+    return [["campus", "在校"], ["adopted", "已领养"], ["missing", "失踪"],
+      ["pending", "待确认"], ["deceased", "已离世"]];
+  }
+
+  function adminStatusChoices(selected = "campus") {
+    return choiceGroup("cat-admin-status-value", adminStatusOptions(), selected);
+  }
+
+  document.addEventListener("click", (event) => {
+    const choice = event.target.closest?.(".cat-choice");
+    const group = choice?.closest?.(".cat-choice-group");
+    if (!choice || !group) return;
+    for (const item of group.querySelectorAll(".cat-choice")) {
+      const active = item === choice;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-checked", String(active));
+    }
+  });
+
+  function editNote(direct = false) {
     const cat = seed.find((item) => item.id === state.open);
-    if (!cat) return;
-    openCatSheet("编辑" + cat.name + "的介绍",
+    if (!cat || (direct && device.role !== "admin")) return;
+    openCatSheet(direct ? "编辑介绍 · " + cat.name : "建议修改 · " + cat.name,
       `<label class="cat-field">介绍<textarea id="cat-note-input" maxlength="1200"
         placeholder="写下这只猫的外貌、性格或经历">${esc(description(cat))}</textarea></label>`,
-      btn("提交公审", "cat-save-note", "cat-action"));
+      direct ? btn("保存并发布", "cat-admin-save-note", "cat-action")
+        : btn("提交公审", "cat-save-note", "cat-action"));
+  }
+
+  async function saveAdminNote() {
+    if (device.role !== "admin") return;
+    const form = $("sheet").querySelector(".cat-sheet");
+    const text = document.getElementById("cat-note-input")?.value.trim() || "";
+    const cat = seed.find((item) => item.id === state.open);
+    if (!cat || state.uploadBusy) return;
+    state.uploadBusy = true;
+    formBusy(form, true, "正在保存…");
+    try {
+      const reply = await service("catAdmin", {
+        token: device.token, action: "update", cat_id: cat.id, note: text,
+      });
+      cat.description = reply?.note ?? text;
+      state.serverNotes[cat.id] = cat.description;
+      recordActivity(cat, "介绍修改", "管理员已直接发布。");
+      if (form.isConnected) { closeSheet(); notice("介绍已更新"); }
+      if (tab === "cats" && state.mode === "detail" && state.open === cat.id) render();
+    } catch (error) {
+      formBusy(form, false, error?.message || "保存失败，请重试。");
+    } finally {
+      state.uploadBusy = false;
+    }
+  }
+
+  function openAdminStatus() {
+    const cat = seed.find((item) => item.id === state.open);
+    if (!cat) return;
+    openCatSheet("修改" + cat.name + "的状态",
+      `<label class="cat-field">状态${adminStatusChoices(cat.status)}</label>`,
+      btn("取消", "close", "cat-action ghost") + btn("保存状态", "cat-admin-save-status", "cat-action"));
+  }
+
+  async function saveAdminStatus() {
+    const form = $("sheet").querySelector(".cat-sheet");
+    const cat = seed.find((item) => item.id === state.open);
+    const status = choiceValue("cat-admin-status-value");
+    if (!cat || !status || state.uploadBusy) return;
+    state.uploadBusy = true;
+    formBusy(form, true, "正在保存…");
+    try {
+      await service("catAdmin", {
+        token: device.token, action: "update", cat_id: cat.id, status,
+      });
+      cat.status = status;
+      clearCatPageCache();
+      recordActivity(cat, "状态修改", statusLabel[status] || status);
+      if (form.isConnected) { closeSheet(); notice("状态已更新"); }
+      if (tab === "cats" && state.mode === "detail" && state.open === cat.id) render();
+    } catch (error) {
+      formBusy(form, false, error?.message || "保存失败，请重试。");
+    } finally {
+      state.uploadBusy = false;
+    }
+  }
+
+  function openAdminNewCat() {
+    openCatSheet("新增小猫",
+      `<label class="cat-field">名字<input id="cat-admin-name" maxlength="60" autocomplete="off" placeholder="猫的名字"></label>
+       <label class="cat-field">状态${adminStatusChoices("campus")}</label>
+       <label class="cat-field">介绍（可选）<textarea id="cat-admin-note" maxlength="1200" placeholder="外貌、性格或经历"></textarea></label>`,
+      btn("取消", "close", "cat-action ghost") + btn("创建", "cat-admin-create", "cat-action"));
+  }
+
+  async function createAdminCat() {
+    const form = $("sheet").querySelector(".cat-sheet");
+    const name = document.getElementById("cat-admin-name")?.value.trim() || "";
+    const status = choiceValue("cat-admin-status-value") || "campus";
+    const note = document.getElementById("cat-admin-note")?.value.trim() || "";
+    if (!name) { formBusy(form, false, "请填写猫的名字。"); return; }
+    if (state.uploadBusy) return;
+    state.uploadBusy = true;
+    formBusy(form, true, "正在创建…");
+    try {
+      const reply = await service("catAdmin", {
+        token: device.token, action: "create", name, status, note,
+      });
+      if (!reply?.cat_id) throw new Error("创建失败");
+      const cat = {id: reply.cat_id, name: reply.name, aliases: "", shortAlias: "",
+        status: reply.status, statusText: "", photo: "", description: reply.note || ""};
+      seed.push(cat);
+      clearCatPageCache();
+      primeCatImages();
+      closeSheet();
+      state.open = cat.id;
+      state.noteStatus = "";
+      state.uploadStatus = "";
+      leaveList("detail", "cat-admin-new");
+      loadGallery(cat.id);
+      loadDetailVote(cat.id);
+      notice("小猫已新增");
+    } catch (error) {
+      formBusy(form, false, error?.message || "创建失败，请重试。");
+    } finally {
+      state.uploadBusy = false;
+    }
   }
 
   async function saveNote() {
@@ -1358,13 +1623,21 @@
     openCatSheet("纠正" + cat.name + "的信息",
       `<input id="cat-appeal-target" type="hidden" value="${esc(target)}" data-type="${photo?.id ? "photo" : "cat"}">
       ${photo ? `<img class="cat-appeal-thumb" src="${esc(photo.url)}" alt="所选照片">` : ""}
-      <label class="cat-field">问题类型<select id="cat-appeal-reason">
-        <option value="name">名字或别名有误</option><option value="photo" ${photo ? "selected" : ""}>照片不是这只猫</option>
-        <option value="status">状态有误</option><option value="duplicate">重复档案</option>
-        <option value="copyright">侵权或不想展示</option><option value="other">其他</option>
-      </select></label>
+      <label class="cat-field">问题类型
+        ${choiceGroup("cat-appeal-reason", [["name", "名字或别名有误"], ["photo", "照片不是这只猫"],
+          ["status", "状态有误"], ["duplicate", "重复档案"], ["copyright", "侵权或不想展示"], ["other", "其他"]],
+          photo ? "photo" : "name")}
+      </label>
+      <label class="cat-field">正确名字（可选）
+        <input id="cat-appeal-name" maxlength="60" autocomplete="off" placeholder="例如：${esc(cat.name)}">
+      </label>
+      <label class="cat-field">正确状态（可选）
+        ${choiceGroup("cat-appeal-status", [["", "保持原状"], ["campus", "在校"], ["adopted", "已领养"],
+          ["missing", "失踪"], ["pending", "待确认"], ["deceased", "已离世"]], "")}
+      </label>
       <label class="cat-field">说明<textarea id="cat-appeal-detail" maxlength="800"
-        placeholder="请描述需要纠正的地方">${photo && !photo.id ? "档案封面照片与这只猫不符。" : ""}</textarea></label>`,
+        placeholder="请描述需要纠正的地方">${photo && !photo.id ? "档案封面照片与这只猫不符。" : ""}</textarea></label>
+      <p class="cat-muted">照片纠错通过后会自动移除该照片，并把封面换成下一张可用照片。</p>`,
       btn("提交纠错", "cat-submit-appeal", "cat-action"));
   }
 
@@ -1378,20 +1651,46 @@
     try {
       const reply = await service("catAppeal", {
         token: device.token, target_type: target.dataset.type, target_id: target.value,
-        reason_type: document.getElementById("cat-appeal-reason").value,
+        reason_type: choiceValue("cat-appeal-reason") || "other",
         detail: document.getElementById("cat-appeal-detail").value, contact: "",
+        suggest_name: document.getElementById("cat-appeal-name")?.value || "",
+        suggest_status: choiceValue("cat-appeal-status") || "",
       });
-      recordActivity(cat, "信息纠错", "已提交，待处理。", reply?.ticket);
+      recordActivity(cat, "信息纠错", "已提交公审，等待确认。", reply?.ticket);
       state.appealTicket = reply?.ticket || "";
       if (form.isConnected) {
-        openCatSheet("纠错已提交",
-          '<p>已提交给管理员，等待处理。</p><p class="cat-form-status">纠错编号：' +
+        openCatSheet("纠错已提交公审",
+          '<p>已进入公审队列，等待其他审核者确认。</p><p class="cat-form-status">纠错编号：' +
           esc(reply?.ticket || "-") + '</p>',
           btn("取消本次纠错", "cat-cancel-appeal", "cat-action ghost"));
-        notice("纠错已提交");
+        notice("纠错已提交公审");
       }
     } catch (error) {
       formBusy(form, false, error?.message || "提交失败，请重试。");
+    } finally {
+      state.appealBusy = false;
+    }
+  }
+
+  function removeActivityTicket(ticket) {
+    try {
+      const entries = readActivity().filter((entry) => entry.ticket !== ticket);
+      localStorage.setItem(activityKey, JSON.stringify(entries));
+    } catch {}
+  }
+
+  async function cancelAppealTicket(ticket) {
+    if (!ticket || state.appealBusy) return;
+    state.appealBusy = true;
+    try {
+      await service("catAppealCancel", { token: device.token, ticket });
+      removeActivityTicket(ticket);
+      closeSheet();
+      notice("已撤销这条纠错");
+      if (tab === "cats" && state.mode === "mine") render();
+    } catch (error) {
+      openCatSheet("取消失败", '<p>这条纠错可能已经被处理，或网络暂时不可用。</p>',
+        btn("重试", "cat-confirm-activity-appeal-" + ticket, "cat-action ghost"));
     } finally {
       state.appealBusy = false;
     }
@@ -1416,6 +1715,35 @@
     }
   }
 
+  function openReviewAppealCancel() {
+    const task = state.reviewTask;
+    if (!task || task.kind !== "appeal" || !task.own) return;
+    openCatSheet("撤销这条纠错",
+      "<p>撤销后，这条纠错会从公审队列移除，其他审核者不会再看到。</p>",
+      btn("保留", "close", "cat-action ghost") +
+      btn("确认撤销", "cat-review-cancel-appeal-confirm", "cat-action"));
+  }
+
+  async function cancelReviewAppeal() {
+    const task = state.reviewTask;
+    if (!task || task.kind !== "appeal" || !task.own || state.appealBusy) return;
+    state.appealBusy = true;
+    try {
+      await service("catAppealCancel", { token: device.token, ticket: task.appeal_id });
+      removeActivityTicket(task.appeal_id);
+      state.reviewPrefetch = null;
+      state.reviewPrefetchAt = 0;
+      closeSheet();
+      notice("已撤销这条纠错");
+      openReview();
+    } catch (error) {
+      openCatSheet("取消失败", '<p>这条纠错可能已经被处理，或网络暂时不可用。</p>',
+        btn("重试", "cat-review-cancel-appeal", "cat-action ghost"));
+    } finally {
+      state.appealBusy = false;
+    }
+  }
+
   function leaveList(mode, action) {
     state.listTop = window.scrollY;
     state.listFocus = action;
@@ -1426,15 +1754,74 @@
 
   function minePage() {
     const entries = readActivity();
+    const items = state.mySubmissions;
+    const submissionStatus = {
+      pending: "待公审",
+      approved: "已公开",
+      rejected: "未通过",
+      cancelled: "已撤销",
+    };
+    const submissions = state.mySubmissionsLoading && !items
+      ? '<p class="cat-rank-loading">正在读取投稿状态…</p>'
+      : state.mySubmissionsError
+        ? '<p class="cat-rank-empty">' + esc(state.mySubmissionsError) + '</p>'
+        : items?.length
+          ? '<div class="cat-submission-list">' + items.map((item) => `<div class="cat-submission">
+              ${item.thumb ? `<img class="cat-submission-thumb" src="${esc(item.thumb)}" alt="${esc(item.cat_name)} 投稿照片">` : '<span class="cat-submission-thumb cat-letter">' + icon("cats") + '</span>'}
+              <div class="cat-submission-copy"><strong>${esc(item.cat_name)}</strong>
+                <span class="cat-submission-status ${esc(item.status)}">${esc(submissionStatus[item.status] || item.status)}</span>
+                <small>${esc(new Date(item.created_at).toLocaleString("zh-CN"))}</small>
+                ${item.caption ? `<p>${esc(item.caption)}</p>` : ""}
+                ${item.status === "pending" ? `<button type="button" class="cat-submission-cancel" data-act="cat-cancel-submission-${esc(item.photo_id)}">撤销投稿</button>` : ""}</div>
+            </div>`).join("") + '</div>'
+          : items ? '<p class="cat-rank-empty">还没有提交过照片。</p>' : "";
     return `<section class="cat-page cat-detail">${catHeading("我的投稿")}
       <div class="cat-panel">
-        <div class="cat-panel-head"><h2>本机提交记录</h2>${btn("设备码", "cat-device", "cat-textbtn")}</div>
+        <div class="cat-panel-head"><h2>照片投稿</h2>${btn("设备码", "cat-device", "cat-textbtn")}</div>
+        <p class="cat-mine-hint">照片提交后进入公审，管理员通过后才会出现在公开相册。</p>
+        ${submissions}
+      </div>
+      <div class="cat-panel">
+        <div class="cat-panel-head"><h2>本机提交记录</h2></div>
         ${entries.length ? entries.map((entry) => `<div class="cat-activity">
           <strong>${esc(entry.cat)} · ${esc(entry.kind)}</strong>
           <span>${esc(new Date(entry.time).toLocaleString("zh-CN"))}</span>
-          <p>提交时 · ${esc(entry.message)} ${entry.ticket ? "编号 " + esc(entry.ticket) : ""}</p></div>`).join("")
+          <p>提交时 · ${esc(entry.message)} ${entry.ticket ? "编号 " + esc(entry.ticket) : ""}</p>
+          ${entry.ticket && entry.kind === "信息纠错" ? `<button type="button" class="cat-activity-cancel" data-act="cat-cancel-activity-appeal-${esc(entry.ticket)}">撤销纠错</button>` : ""}</div>`).join("")
           : "<p>暂无提交记录</p>"}
       </div></section>`;
+  }
+
+  async function cancelSubmission(photoId) {
+    if (!photoId || state.submissionCancelling) return;
+    state.submissionCancelling = true;
+    try {
+      await service("catCancelSubmission", {token: device.token, photo_id: photoId});
+      closeSheet();
+      state.mySubmissions = null;
+      await loadMySubmissions();
+      notice("已撤销本次投稿");
+    } catch (error) {
+      notice("撤销失败，可能已经通过公审或已撤销");
+    } finally {
+      state.submissionCancelling = false;
+    }
+  }
+
+  async function loadMySubmissions() {
+    if (state.mySubmissionsLoading) return;
+    state.mySubmissionsLoading = true;
+    state.mySubmissionsError = "";
+    if (state.mode === "mine") render();
+    try {
+      const reply = await service("catSubmissions", {token: device.token});
+      state.mySubmissions = Array.isArray(reply?.photos) ? reply.photos : [];
+    } catch {
+      state.mySubmissionsError = "投稿状态读取失败，请稍后重试";
+    } finally {
+      state.mySubmissionsLoading = false;
+      if (state.mode === "mine") render();
+    }
   }
 
   function aboutPage() {
@@ -1463,8 +1850,10 @@
       </div>
       <div class="cat-viewer-menu" hidden>
         <button type="button" data-act="cat-view-save">保存原图</button>
-        ${device.role === "admin" ? '<button type="button" data-act="cat-view-cover">设为预览图</button><button type="button" class="danger" data-act="cat-view-delete">删除照片</button>' : ""}
         ${view.allowAppeal ? '<button type="button" data-act="cat-view-appeal">照片有误</button>' : ""}
+        ${device.role === "admin" && view.catId ? `<div class="cat-viewer-admin" role="group" aria-label="管理照片">
+          <button type="button" data-act="cat-view-cover">设为猫咪封面</button>
+          <button type="button" class="danger" data-act="cat-view-delete">删除照片</button></div>` : ""}
       </div>
       <div class="cat-viewer-stage"><div class="cat-viewer-track"></div></div>
       <div class="cat-viewer-controls">
@@ -2034,6 +2423,8 @@
     state.reviewLoading = false;
     state.mode = "list";
     state.open = "";
+    state.detailPreview = "";
+    clearCatPageCache();
     state.reviewTask = null;
     state.reviewMessage = "";
     render();
@@ -2067,13 +2458,16 @@
     if (name === "cat-more") {
       openCatSheet("咪咪", "", btn("我的投稿", "cat-mine", "cat-action ghost") +
         btn("关于与隐私", "cat-about", "cat-action ghost") +
-        btn("清除咪咪缓存", "cat-clear-cache", "cat-action ghost cat-cache-clear"));
+        btn("清除咪咪缓存", "cat-clear-cache", "cat-action ghost") +
+        (device.role === "admin" ? `<div class="cat-sheet-admin" role="group" aria-label="管理档案">
+          ${btn("新增小猫", "cat-admin-new", "cat-action ghost")}</div>` : ""));
       return;
     }
     if (name === "cat-clear-cache") { clearCatCache(); return; }
     if (name === "cat-mine" || name === "cat-about") {
       closeSheet();
       leaveList(name === "cat-mine" ? "mine" : "about", "cat-more");
+      if (name === "cat-mine") void loadMySubmissions();
       return;
     }
     if (name === "cat-device") {
@@ -2092,18 +2486,77 @@
       voteRankingCat(name.slice("cat-rank-cancel-".length), true);
       return;
     }
+    if (name.startsWith("cat-cancel-activity-appeal-")) {
+      const ticket = name.slice("cat-cancel-activity-appeal-".length);
+      openCatSheet("撤销这条纠错",
+        "<p>撤销后，这条纠错会从公审队列移除，其他审核者不会再看到。</p>",
+        btn("保留", "close", "cat-action ghost") +
+        btn("确认撤销", "cat-confirm-activity-appeal-" + ticket, "cat-action"));
+      return;
+    }
+    if (name.startsWith("cat-confirm-activity-appeal-")) {
+      cancelAppealTicket(name.slice("cat-confirm-activity-appeal-".length));
+      return;
+    }
+    if (name.startsWith("cat-cancel-submission-")) {
+      const photoId = name.slice("cat-cancel-submission-".length);
+      openCatSheet("撤销投稿",
+        '<p>撤销后这张照片会从公审队列移除，不能再恢复。</p>',
+        btn("保留", "close", "cat-action ghost") +
+        btn("确认撤销", "cat-confirm-submission-" + photoId, "cat-action"));
+      return;
+    }
+    if (name.startsWith("cat-confirm-submission-")) {
+      cancelSubmission(name.slice("cat-confirm-submission-".length));
+      return;
+    }
     if (name === "cat-review") {
       leaveList("review", name);
       openReview();
       return;
     }
     if (name === "cat-review-retry") { openReview(); return; }
-    if (name === "cat-upload" || name === "cat-repick") {
-      if (!state.uploadBusy) document.getElementById(name === "cat-upload" ? "cat-photo-input" : "cat-repick-input")?.click();
+    if (name === "cat-review-help") {
+      openCatSheet("公审说明",
+        '<p>照片公审：确认照片是否属于这只猫，4 票确认或否定后自动决定。</p>' +
+        '<p>介绍修改：确认新介绍是否合适，3 票中 2 票确认通过。</p>' +
+        '<p>信息纠错：确认反馈的问题是否成立，3 票确认或否定。</p>' +
+        '<p>参考照首批显示 4 张，可以继续按需加载；自己提交的内容只能查看，不能投票。</p>',
+        btn("知道了", "close", "cat-action"));
+      return;
+    }
+    if (name === "cat-review-more-references") { loadMoreReviewReferences(); return; }
+    if (name === "cat-review-cancel-appeal") { openReviewAppealCancel(); return; }
+    if (name === "cat-review-cancel-appeal-confirm") { cancelReviewAppeal(); return; }
+    if (name === "cat-upload" || name === "cat-admin-upload") {
+      const direct = name === "cat-admin-upload";
+      const picker = $("cat-photo-input");
+      if (picker && !state.uploadBusy && (!direct || device.role === "admin")) {
+        picker.dataset.direct = String(direct);
+        picker.click();
+      }
+      return;
+    }
+    if (name === "cat-repick") {
+      if (!state.uploadBusy) $("cat-repick-input")?.click();
       return;
     }
     if (name === "cat-confirm-upload") { uploadPhoto(); return; }
-    if (name === "cat-edit-note") { editNote(); return; }
+    if (name === "cat-admin-menu") {
+      const cat = seed.find((item) => item.id === state.open);
+      if (!cat || device.role !== "admin") return;
+      openCatSheet("管理" + cat.name, "",
+        btn("修改状态", "cat-admin-status", "cat-action ghost") +
+        btn("编辑介绍", "cat-admin-edit-note", "cat-action ghost") +
+        btn("直接发布照片", "cat-admin-upload", "cat-action ghost"));
+      return;
+    }
+    if (name === "cat-edit-note" || name === "cat-admin-edit-note") { editNote(name === "cat-admin-edit-note"); return; }
+    if (name === "cat-admin-new") { openAdminNewCat(); return; }
+    if (name === "cat-admin-create") { createAdminCat(); return; }
+    if (name === "cat-admin-status") { openAdminStatus(); return; }
+    if (name === "cat-admin-save-status") { saveAdminStatus(); return; }
+    if (name === "cat-admin-save-note") { saveAdminNote(); return; }
     if (name === "cat-gallery-more" || name === "cat-gallery-retry") {
       const mode = name === "cat-gallery-more" ? "more" : state.galleryError[state.open];
       loadGallery(state.open, mode || "open");
@@ -2133,6 +2586,7 @@
       if (followed) state.followed.add(cat.id);
       else state.followed.delete(cat.id);
       saveFollows();
+      clearCatPageCache();
       const button = $("main").querySelector('[data-act="cat-toggle-follow"]');
       button.classList.toggle("active", followed);
       button.setAttribute("aria-pressed", String(followed));
@@ -2150,6 +2604,16 @@
       return;
     }
     if (name === "cat-view-appeal") { hideViewerMenu(); openAppeal(state.viewer?.items[state.viewer.index]); return; }
+    if (name.startsWith("cat-review-reference-")) {
+      const task = state.reviewTask;
+      if (!task) return;
+      const references = Array.isArray(task.references) ? task.references : [];
+      const available = references.filter((item) => item.thumb).map((item) => ({url: item.thumb, label: "档案参考照"}));
+      const index = Number(name.slice("cat-review-reference-".length));
+      openViewer(available, Math.max(0, Math.min(index, available.length - 1)), task.cat_name,
+        $("main").querySelector(`[data-act="${name}"]`));
+      return;
+    }
     if (name.startsWith("cat-review-photo-")) {
       const task = state.reviewTask;
       if (!task) return;
@@ -2186,8 +2650,12 @@
     }
     if (name.startsWith("cat-open-")) {
       const catId = name.slice("cat-open-".length);
+      const source = $("main").querySelector(`[data-act="${name}"] .cat-thumb`);
+      const sourceImage = source?.querySelector("img");
+      const previewUrl = sourceImage?.currentSrc || sourceImage?.getAttribute("src") || "";
       const openDetail = () => {
         state.open = catId;
+        state.detailPreview = previewUrl;
         state.noteStatus = "";
         state.uploadStatus = "";
         state.detailSeen = Object.hasOwn(state.seen, catId) ? state.seen[catId] : undefined;
@@ -2196,7 +2664,6 @@
         loadGallery(catId);
         loadDetailVote(catId);
       };
-      const source = $("main").querySelector(`[data-act="${name}"] .cat-thumb`);
       if (typeof document.startViewTransition !== "function" || !source) {
         openDetail();
         return;
@@ -2299,7 +2766,9 @@
 
   document.addEventListener("change", (event) => {
     if (!["cat-photo-input", "cat-repick-input"].includes(event.target.id) || !event.target.files?.[0]) return;
-    previewUpload(event.target.files[0]);
+    const direct = event.target.id === "cat-repick-input"
+      ? state.upload?.direct === true : event.target.dataset.direct === "true";
+    previewUpload(event.target.files[0], direct && device.role === "admin");
     event.target.value = "";
   });
   document.getElementById("dialog").addEventListener("close", () => {

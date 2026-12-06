@@ -87,6 +87,10 @@ final class CampusNetwork {
                     case "suggestionCancel": path = "/v1/suggestions/cancel"; post = true; break;
                     case "device": path = "/v1/device"; post = true; break;
                     case "catUpload": path = "/v1/cats/photos"; post = true; break;
+                    case "catSubmissions": path = "/v1/cats/submissions"; post = true; break;
+                    case "catCancelSubmission": path = "/v1/cats/photo/cancel"; post = true; break;
+                    case "catAdmin": path = "/v1/admin/cat"; post = true; break;
+                    case "reviewReferences": path = "/v1/reviews/references"; post = true; break;
                     case "catGallery": path = "/v1/cats/gallery"; post = true; break;
                     case "catCatalog": path = "/v1/cats/catalog"; post = true; break;
                     case "catUpdates": path = "/v1/cats/updates"; post = true; break;

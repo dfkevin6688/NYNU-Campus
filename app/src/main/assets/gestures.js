@@ -13,7 +13,7 @@ let preparedPages = new Map();
 
 function adjacentSwipePage(direction) {
   if (tab === "cats") {
-    const order = ["campus", "all", "adopted", "missing", "pending"];
+    const order = ["campus", "followed", "all", "adopted", "missing", "pending"];
     const target = order[order.indexOf(stateFilterForSwipe()) + direction];
     if (!target) return null;
     return {action:"cat-filter-" + target, html:catListContent(target)};

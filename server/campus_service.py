@@ -141,10 +141,22 @@ CREATE TABLE IF NOT EXISTS appeals (
     reason_type TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT '',
     contact TEXT NOT NULL DEFAULT '',
+    suggest_name TEXT NOT NULL DEFAULT '',
+    suggest_status TEXT NOT NULL DEFAULT '',
     device_hash TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS cat_change_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cat_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
 );
 """
 
@@ -535,7 +547,7 @@ def reviews_page(db):
         "t.votes_for,t.votes_against,t.votes_skip,t.quorum,t.created_at,t.decided_at,"
         "COALESCE(c.name,'') FROM review_tasks t LEFT JOIN cats c ON c.cat_id=t.claimed_cat_id "
         "ORDER BY t.created_at DESC LIMIT 300").fetchall()
-    names = {"photo": "照片归属", "note": "介绍修改"}
+    names = {"photo": "照片归属", "note": "介绍修改", "appeal": "信息纠错"}
     states = {"pending": "待审", "approved": "通过", "rejected": "拒绝"}
     items = []
     for task_id, target_type, target_id, cat_id, state, yes, no, skip, quorum, created, decided, cat_name in rows:
@@ -548,7 +560,78 @@ def reviews_page(db):
     body = f"""<section class="card wide"><p class="sub">最近 300 条公审任务 · 票数顺序为 确认 / 否定 / 不确定 · 最多 5 票</p>
     <div class="table-scroll"><table><thead><tr><th>类型 / 猫</th><th>对象</th><th>结果</th><th>票数</th><th>门槛</th><th>决定时间</th><th>创建时间</th></tr></thead>
     <tbody>{''.join(items) or '<tr><td colspan="7">暂无公审记录</td></tr>'}</tbody></table></div></section>"""
-    return admin_document("公审历史", "查看照片归属和介绍修改的投票结果。", body, back=True)
+    return admin_document("公审历史", "查看照片归属、介绍修改和信息纠错的投票结果。", body, back=True)
+
+
+def appeals_page(db):
+    rows = db.execute(
+        "SELECT a.appeal_id,a.target_type,a.target_id,a.reason_type,a.detail,"
+        "a.suggest_name,a.suggest_status,a.status,a.created_at,a.resolved_at,"
+        "COALESCE((SELECT c.name FROM cats c JOIN cat_photos p ON p.cat_id=c.cat_id "
+        "          WHERE p.photo_id=a.target_id),(SELECT c.name FROM cats c JOIN cat_note_revisions r "
+        "          ON r.cat_id=c.cat_id WHERE r.revision_id=a.target_id),"
+        "         (SELECT c.name FROM cats c WHERE c.cat_id=a.target_id),a.target_id) "
+        "FROM appeals a ORDER BY a.created_at DESC LIMIT 500").fetchall()
+    reasons = {"name": "名字有误", "photo": "照片不是这只猫", "status": "状态有误",
+               "duplicate": "重复档案", "copyright": "侵权或不想展示", "other": "其他"}
+    states = {"pending": "待公审", "approved": "已通过", "rejected": "未通过", "cancelled": "已撤销"}
+    body = f"""<section class="card wide">
+    <p class="sub">最近 500 条纠错 · 待公审的记录可以由管理员撤销 · 撤销后保留历史</p>
+    <p class="actions"><a class="button" href="changes">查看变更记录</a></p>
+    <div class="table-scroll"><table><thead><tr><th>猫</th><th>问题</th><th>说明 / 建议</th><th>状态</th><th>提交时间</th><th>处理时间</th><th>操作</th></tr></thead>
+    <tbody>{''.join(
+        f"<tr><td><strong>{escape(name)}</strong><br><small>{escape(appeal_id)}</small></td>"
+        f"<td>{escape(reasons.get(reason, reason))}</td>"
+        f"<td>{escape(detail or '—')}"
+        + (f"<br><small>名字 → {escape(suggest_name)}</small>" if suggest_name else "")
+        + (f"<br><small>状态 → {escape(suggest_status)}</small>" if suggest_status else "")
+        + f"</td><td>{escape(states.get(state, state))}</td>"
+        f"<td>{escape((created or '')[:19].replace('T', ' '))}</td>"
+        f"<td>{escape((resolved or '—')[:19].replace('T', ' '))}</td>"
+        f"<td>{'<form method=\\"post\\" action=\\"appeals/cancel\\"><input type=\\"hidden\\" name=\\"id\\" value=\\"' + escape(appeal_id) + '\\"><button name=\\"decision\\" value=\\"cancel\\">撤销纠错</button></form>' if state == 'pending' else '—'}</td></tr>"
+        for appeal_id, target_type, target_id, reason, detail, suggest_name, suggest_status,
+        state, created, resolved, name in rows
+    ) or '<tr><td colspan="7">暂无纠错记录</td></tr>'}</tbody></table></div>
+    </section>"""
+    return admin_document("纠错记录", "查看纠错公审状态和自动修改建议；待公审的纠错可在这里撤销。",
+                          body, back=True)
+
+
+def admin_cancel_appeal(db, appeal_id):
+    row = db.execute("SELECT status FROM appeals WHERE appeal_id=?", (appeal_id,)).fetchone()
+    if not row:
+        raise ValueError("not found")
+    if row[0] != "pending":
+        raise ValueError("processed")
+    db.execute("DELETE FROM review_votes WHERE task_id IN "
+               "(SELECT task_id FROM review_tasks WHERE target_type='appeal' AND target_id=?)", (appeal_id,))
+    db.execute("DELETE FROM review_tasks WHERE target_type='appeal' AND target_id=?", (appeal_id,))
+    db.execute("UPDATE appeals SET status='cancelled',resolved_at=? WHERE appeal_id=? AND status='pending'",
+               (iso_now(), appeal_id))
+    return {"accepted": True}
+
+
+def changes_page(db):
+    rows = db.execute(
+        "SELECT l.id,COALESCE(c.name,l.cat_id),l.field,l.old_value,l.new_value,l.source,l.actor,l.created_at "
+        "FROM cat_change_log l LEFT JOIN cats c ON c.cat_id=l.cat_id "
+        "ORDER BY l.id DESC LIMIT 500").fetchall()
+    labels = {"name": "猫名", "status": "状态", "photo_removed": "移除照片", "cover": "封面", "note": "介绍"}
+    actors = {"admin": "管理员", "public-review": "公审"}
+    body = f"""<section class="card wide">
+    <p class="sub">纠错公审和管理员修改记录 · 最近 500 条</p>
+    <div class="table-scroll"><table><thead><tr><th>猫</th><th>变更</th><th>原值</th><th>新值</th><th>来源</th><th>操作者</th><th>时间</th></tr></thead>
+    <tbody>{''.join(
+        f"<tr><td><strong>{escape(name)}</strong></td><td>{escape(labels.get(field, field))}</td>"
+        f"<td><code>{escape((old_value or '—')[:80])}</code></td>"
+        f"<td><code>{escape((new_value or '—')[:80])}</code></td>"
+        f"<td>{escape(source or '—')}</td><td>{escape(actors.get(actor, actor) or '—')}</td>"
+        f"<td>{escape((created or '')[:19].replace('T', ' '))}</td></tr>"
+        for _id, name, field, old_value, new_value, source, actor, created in rows
+    ) or '<tr><td colspan="7">暂无变更记录</td></tr>'}</tbody></table></div>
+    </section>"""
+    return admin_document("变更记录", "查看纠错公审和管理员修改留下的改名、改状态、改介绍、移除照片和换封面记录。",
+                          body, back=True)
 
 
 def dashboard(db, start, end):
@@ -585,7 +668,7 @@ def dashboard(db, start, end):
 <label>结束日期<input name="to" type="date" value="{escape(str(end))}" required></label>
 <button type="submit">应用筛选</button></form>
 <dl class="metrics">{metrics}</dl>
-<p class="actions"><a class="button" href="admin/devices">设备与权限</a><a class="button" href="admin/reviews">公审历史</a></p>
+<p class="actions"><a class="button" href="admin/devices">设备与权限</a><a class="button" href="admin/reviews">公审历史</a><a class="button" href="admin/appeals">纠错记录</a><a class="button" href="admin/changes">变更记录</a></p>
 <p class="sub footnote">北京时间 · 日、周、月活跃以所选结束日为准</p>
 <div class="panels">
 <section class="card wide suggestions">
@@ -686,10 +769,11 @@ def invalidate_cover(cat_id):
         pass
 
 
-def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=False):
+def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=False, direct=False):
     digest, code, role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
+    direct = bool(direct and role == "admin")
     if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
         cat_id = ""
     if not isinstance(cat_name, str):
@@ -738,6 +822,17 @@ def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=Fal
                    (cat_id, cat_name, "pending", iso_now()))
     task_id = secrets.token_hex(16)
     stamp = iso_now()
+    if direct:
+        thumb_revision, browse_revision = photo_assets(str(original_path), photo_id)
+        db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
+                   "caption,status,created_at,reviewed_at,thumb_revision,browse_revision) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (photo_id, cat_id, digest, str(original_path), str(thumb_path),
+                    str(caption or "")[:120], "approved", stamp, stamp,
+                    thumb_revision, browse_revision))
+        invalidate_cover(cat_id)
+        return {"photo_id": photo_id, "status": "approved", "direct": True,
+                "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
     db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
                "caption,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
                (photo_id, cat_id, digest, str(original_path), str(thumb_path),
@@ -992,6 +1087,109 @@ def cat_updates(db, token, known, version=None):
     return cat_catalog(db, token, known, known_version=version)
 
 
+def cancel_submission(db, token, photo_id):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    row = db.execute("SELECT device_hash,status FROM cat_photos WHERE photo_id=?", (photo_id,)).fetchone()
+    if not row or row[0] != digest:
+        raise ValueError("not owner")
+    if row[1] != "pending":
+        raise ValueError("not pending")
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND device_hash=? AND status='pending'",
+                      (photo_id, digest)).fetchone():
+        raise ValueError("not pending")
+    db.execute("DELETE FROM review_votes WHERE task_id IN "
+               "(SELECT task_id FROM review_tasks WHERE target_type='photo' AND target_id=?)", (photo_id,))
+    db.execute("DELETE FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,))
+    db.execute("UPDATE cat_photos SET status='cancelled',reviewed_at=? WHERE photo_id=?",
+               (iso_now(), photo_id))
+    return {"accepted": True, "cancelled": True}
+
+
+def admin_cat(db, token, action, cat_id="", name="", status="", note=None):
+    _digest, _code, role, state = register_device(db, token)
+    if state != "active" or role != "admin":
+        raise ValueError("admin required")
+    if action not in ("create", "update"):
+        raise ValueError("action")
+    allowed_status = ("campus", "adopted", "missing", "pending", "deceased")
+    if status and status not in allowed_status:
+        raise ValueError("status")
+    if action == "create":
+        name = str(name or "").strip()[:60]
+        if not name:
+            raise ValueError("name")
+        cat_id = "cat-local-" + secrets.token_hex(8)
+        stamp = iso_now()
+        db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
+                   (cat_id, name, status or "campus", stamp))
+        if isinstance(note, str) and note.strip():
+            text = note.strip()[:1200]
+            db.execute("INSERT INTO cat_notes(cat_id,text,updated_at,updated_by) VALUES(?,?,?,?)",
+                       (cat_id, text, stamp, _digest))
+        return {"cat_id": cat_id, "name": name, "status": status or "campus", "note": note or ""}
+    if not isinstance(cat_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cat_id):
+        raise ValueError("cat")
+    if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+        raise ValueError("cat")
+    old_cat = db.execute("SELECT name,status FROM cats WHERE cat_id=?", (cat_id,)).fetchone()
+    old_note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
+    fields = []
+    values = []
+    if name:
+        name = str(name).strip()[:60]
+        if not name:
+            raise ValueError("name")
+        fields.append("name=?")
+        values.append(name)
+    if status:
+        fields.append("status=?")
+        values.append(status)
+    if fields:
+        values.append(cat_id)
+        db.execute("UPDATE cats SET " + ",".join(fields) + " WHERE cat_id=?", values)
+    if isinstance(note, str):
+        text = note.strip()[:1200]
+        db.execute("INSERT INTO cat_notes(cat_id,text,updated_at,updated_by) VALUES(?,?,?,?) "
+                   "ON CONFLICT(cat_id) DO UPDATE SET text=excluded.text,"
+                   "updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+                   (cat_id, text, iso_now(), _digest))
+    row = db.execute("SELECT name,status FROM cats WHERE cat_id=?", (cat_id,)).fetchone()
+    note_row = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
+    if old_cat:
+        if old_cat[0] != row[0]:
+            log_cat_change(db, cat_id, "name", old_cat[0], row[0], "admin", _digest)
+        if old_cat[1] != row[1]:
+            log_cat_change(db, cat_id, "status", old_cat[1], row[1], "admin", _digest)
+    if isinstance(note, str):
+        log_cat_change(db, cat_id, "note", old_note[0] if old_note else "", note_row[0] if note_row else "",
+                       "admin", _digest)
+    return {"cat_id": cat_id, "name": row[0], "status": row[1],
+            "note": note_row[0] if note_row else ""}
+
+
+def my_submissions(db, token):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    rows = db.execute(
+        "SELECT p.photo_id,p.cat_id,COALESCE(c.name,p.cat_id),p.caption,p.status,"
+        "p.created_at,p.reviewed_at,p.thumb_path "
+        "FROM cat_photos p LEFT JOIN cats c ON c.cat_id=p.cat_id "
+        "WHERE p.device_hash=? AND p.status IN ('pending','approved','rejected','cancelled') "
+        "ORDER BY p.created_at DESC,p.photo_id DESC LIMIT 30", (digest,)).fetchall()
+    return {"photos": [{"photo_id": photo_id, "cat_id": cat_id, "cat_name": cat_name,
+                        "caption": caption or "", "status": state,
+                        "created_at": created_at or "", "reviewed_at": reviewed_at or "",
+                        "thumb": thumb_data(thumb) if thumb else ""}
+                       for photo_id, cat_id, cat_name, caption, state, created_at, reviewed_at, thumb in rows]}
+
+
 def cat_photo(db, token, photo_id):
     _digest, _code, _role, status = register_device(db, token)
     if status != "active":
@@ -1129,7 +1327,9 @@ def save_cat_cover(db, token, cat_id, image_value):
     except Exception:
         raise ValueError("image")
     cover_revision = versioned_asset(path, "covers", cat_id)
+    old_cover = db.execute("SELECT cover_path FROM cats WHERE cat_id=?", (cat_id,)).fetchone()
     db.execute("UPDATE cats SET cover_path=?,cover_revision=? WHERE cat_id=?", (str(path), cover_revision, cat_id))
+    log_cat_change(db, cat_id, "cover", old_cover[0] if old_cover else "", str(path), "admin", _digest)
     invalidate_cover(cat_id)
     return {"cat_id": cat_id, "cover": thumb_data(path)}
 
@@ -1218,7 +1418,8 @@ def save_note_revision(db, token, cat_id, cat_name, text):
     return {"status": "pending", "revision_id": revision_id, "task_id": task_id}
 
 
-def save_appeal(db, token, target_type, target_id, reason_type, detail="", contact=""):
+def save_appeal(db, token, target_type, target_id, reason_type, detail="", contact="",
+                suggest_name="", suggest_status=""):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
@@ -1227,13 +1428,32 @@ def save_appeal(db, token, target_type, target_id, reason_type, detail="", conta
         raise ValueError("target")
     if reason_type not in ("name", "photo", "status", "duplicate", "copyright", "other"):
         raise ValueError("reason")
+    suggest_name = str(suggest_name or "").strip()[:60]
+    suggest_status = str(suggest_status or "").strip()
+    if suggest_status and suggest_status not in ("campus", "adopted", "missing", "pending", "deceased"):
+        raise ValueError("status")
+    if target_type == "photo":
+        row = db.execute("SELECT cat_id FROM cat_photos WHERE photo_id=?", (target_id,)).fetchone()
+        cat_id = row[0] if row else ""
+    elif target_type == "note":
+        row = db.execute("SELECT cat_id FROM cat_note_revisions WHERE revision_id=?", (target_id,)).fetchone()
+        cat_id = row[0] if row else ""
+    else:
+        cat_id = target_id
+    if not cat_id or not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+        raise ValueError("target")
     detail = str(detail or "").strip()[:800]
     contact = str(contact or "").strip()[:120]
     ticket = secrets.token_hex(8).upper()
+    task_id = secrets.token_hex(16)
+    stamp = iso_now()
     db.execute("INSERT INTO appeals(appeal_id,target_type,target_id,reason_type,detail,contact,"
-               "device_hash,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-               (ticket, target_type, target_id, reason_type, detail, contact, digest, "pending", iso_now()))
-    return {"ticket": ticket, "status": "pending"}
+               "suggest_name,suggest_status,device_hash,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+               (ticket, target_type, target_id, reason_type, detail, contact, suggest_name,
+                suggest_status, digest, "pending", stamp))
+    db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,quorum,created_at) "
+               "VALUES(?,?,?,?,?,?,?)", (task_id, "appeal", ticket, cat_id, "pending", 5, stamp))
+    return {"ticket": ticket, "task_id": task_id, "status": "pending"}
 
 
 def cancel_appeal(db, token, ticket):
@@ -1248,42 +1468,151 @@ def cancel_appeal(db, token, ticket):
         raise ValueError("not found")
     if row[0] != "pending":
         raise ValueError("processed")
+    db.execute("DELETE FROM review_votes WHERE task_id IN "
+               "(SELECT task_id FROM review_tasks WHERE target_type='appeal' AND target_id=?)", (ticket,))
+    db.execute("DELETE FROM review_tasks WHERE target_type='appeal' AND target_id=?", (ticket,))
     db.execute("DELETE FROM appeals WHERE appeal_id=? AND device_hash=? AND status='pending'",
                (ticket, digest))
     return {"accepted": True, "cancelled": True}
+
+
+def review_thumbnail(photo_id, revision, legacy_path):
+    if not legacy_path:
+        return ""
+    return asset_url("view", photo_id, revision) or thumb_data(legacy_path)
+
+
+def review_reference_page(db, cat_id, offset=0):
+    total = db.execute("SELECT COUNT(*) FROM cat_photos WHERE cat_id=? AND status='approved'",
+                       (cat_id,)).fetchone()[0]
+    rows = db.execute(
+        "SELECT photo_id,thumb_revision,thumb_path FROM cat_photos "
+        "WHERE cat_id=? AND status='approved' "
+        "ORDER BY reviewed_at DESC,photo_id DESC LIMIT 4 OFFSET ?", (cat_id, offset)).fetchall()
+    references = [{"photo_id": photo_id, "thumb": review_thumbnail(photo_id, revision, path)}
+                  for photo_id, revision, path in rows]
+    return references, total
 
 
 def next_review(db, token):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
+    pending = db.execute("SELECT COUNT(*) FROM review_tasks WHERE status='pending'").fetchone()[0]
     row = db.execute(
         "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
-        "p.photo_id,p.thumb_path,c.name "
+        "p.photo_id,p.thumb_path,c.name,CASE WHEN p.device_hash=? THEN 1 ELSE 0 END "
         "FROM review_tasks t JOIN cat_photos p ON p.photo_id=t.target_id "
         "JOIN cats c ON c.cat_id=t.claimed_cat_id "
-        "WHERE t.status='pending' AND t.target_type='photo' AND p.device_hash!=? "
+        "WHERE t.status='pending' AND t.target_type='photo' "
         "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
-        "ORDER BY t.created_at LIMIT 1", (digest, digest)).fetchone()
+        "ORDER BY CASE WHEN p.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
+        (digest, digest, digest)).fetchone()
     if row:
+        references, reference_total = review_reference_page(db, row[1])
         return {"task": {"kind": "photo", "task_id": row[0], "cat_id": row[1],
                          "votes_for": row[2], "votes_against": row[3], "votes_skip": row[4],
                          "quorum": row[5], "photo_id": row[6], "cat_name": row[8],
-                         "thumb": thumb_data(row[7])}}
+                         "own": bool(row[9]), "thumb": thumb_data(row[7]),
+                         "references": references, "reference_total": reference_total}, "pending": pending}
     note = db.execute(
         "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
-        "r.revision_id,r.text,c.name,COALESCE((SELECT text FROM cat_notes WHERE cat_id=t.claimed_cat_id),'') "
+        "r.revision_id,r.text,c.name,COALESCE((SELECT text FROM cat_notes WHERE cat_id=t.claimed_cat_id),''),"
+        "CASE WHEN r.device_hash=? THEN 1 ELSE 0 END "
         "FROM review_tasks t JOIN cat_note_revisions r ON r.revision_id=t.target_id "
         "JOIN cats c ON c.cat_id=t.claimed_cat_id "
-        "WHERE t.status='pending' AND t.target_type='note' AND r.device_hash!=? "
+        "WHERE t.status='pending' AND t.target_type='note' "
         "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
-        "ORDER BY t.created_at LIMIT 1", (digest, digest)).fetchone()
-    if not note:
-        return {"task": None}
-    return {"task": {"kind": "note", "task_id": note[0], "cat_id": note[1],
-                     "votes_for": note[2], "votes_against": note[3], "votes_skip": note[4],
-                     "quorum": note[5], "revision_id": note[6], "cat_name": note[8],
-                     "text": note[7], "old_text": note[9], "thumb": ""}}
+        "ORDER BY CASE WHEN r.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
+        (digest, digest, digest)).fetchone()
+    if note:
+        return {"task": {"kind": "note", "task_id": note[0], "cat_id": note[1],
+                         "votes_for": note[2], "votes_against": note[3], "votes_skip": note[4],
+                         "quorum": note[5], "revision_id": note[6], "cat_name": note[8],
+                         "own": bool(note[10]), "text": note[7], "old_text": note[9], "thumb": "",
+                         "references": []}, "pending": pending}
+    appeal = db.execute(
+        "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
+        "a.appeal_id,a.target_type,a.target_id,a.reason_type,a.detail,c.name,"
+        "CASE WHEN a.device_hash=? THEN 1 ELSE 0 END,"
+        "p.thumb_path,p.thumb_revision,a.suggest_name,a.suggest_status "
+        "FROM review_tasks t JOIN appeals a ON a.appeal_id=t.target_id "
+        "JOIN cats c ON c.cat_id=t.claimed_cat_id "
+        "LEFT JOIN cat_photos p ON a.target_type='photo' AND p.photo_id=a.target_id "
+        "WHERE t.status='pending' AND t.target_type='appeal' "
+        "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
+        "ORDER BY CASE WHEN a.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
+        (digest, digest, digest)).fetchone()
+    if not appeal:
+        return {"task": None, "pending": pending}
+    references, reference_total = review_reference_page(db, appeal[1])
+    return {"task": {"kind": "appeal", "task_id": appeal[0], "cat_id": appeal[1],
+                     "votes_for": appeal[2], "votes_against": appeal[3], "votes_skip": appeal[4],
+                     "quorum": appeal[5], "appeal_id": appeal[6], "target_type": appeal[7],
+                     "target_id": appeal[8], "reason_type": appeal[9], "detail": appeal[10],
+                     "cat_name": appeal[11], "own": bool(appeal[12]),
+                     "thumb": review_thumbnail(appeal[8], appeal[14], appeal[13]),
+                     "suggest_name": appeal[15] or "", "suggest_status": appeal[16] or "",
+                     "references": references, "reference_total": reference_total}, "pending": pending}
+
+
+def review_references(db, token, task_id, offset=0):
+    _digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{32}", task_id):
+        raise ValueError("task")
+    task = db.execute("SELECT claimed_cat_id FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
+    if not task:
+        raise ValueError("task")
+    try:
+        offset = max(0, min(int(offset or 0), 500))
+    except (TypeError, ValueError):
+        offset = 0
+    references, total = review_reference_page(db, task[0], offset)
+    return {"references": references, "total": total, "offset": offset + len(references)}
+
+
+def log_cat_change(db, cat_id, field, old_value, new_value, source, actor=""):
+    db.execute("INSERT INTO cat_change_log(cat_id,field,old_value,new_value,source,actor,created_at) "
+               "VALUES(?,?,?,?,?,?,?)",
+               (cat_id, field, str(old_value or ""), str(new_value or ""), source, actor, iso_now()))
+
+
+def apply_appeal_changes(db, ticket):
+    row = db.execute("SELECT target_type,target_id,suggest_name,suggest_status "
+                     "FROM appeals WHERE appeal_id=?", (ticket,)).fetchone()
+    if not row:
+        return
+    target_type, target_id, suggest_name, suggest_status = row
+    if target_type == "photo":
+        photo = db.execute("SELECT cat_id FROM cat_photos WHERE photo_id=?", (target_id,)).fetchone()
+        cat_id = photo[0] if photo else ""
+    elif target_type == "note":
+        note = db.execute("SELECT cat_id FROM cat_note_revisions WHERE revision_id=?", (target_id,)).fetchone()
+        cat_id = note[0] if note else ""
+    else:
+        cat_id = target_id
+    cat = db.execute("SELECT name,status,cover_path FROM cats WHERE cat_id=?", (cat_id,)).fetchone()
+    if not cat:
+        return
+    source = "appeal:" + ticket
+    if suggest_name and suggest_name != cat[0]:
+        db.execute("UPDATE cats SET name=? WHERE cat_id=?", (suggest_name, cat_id))
+        log_cat_change(db, cat_id, "name", cat[0], suggest_name, source, "public-review")
+    if suggest_status and suggest_status != cat[1]:
+        db.execute("UPDATE cats SET status=? WHERE cat_id=?", (suggest_status, cat_id))
+        log_cat_change(db, cat_id, "status", cat[1], suggest_status, source, "public-review")
+    if target_type == "photo":
+        photo = db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND cat_id=?",
+                           (target_id, cat_id)).fetchone()
+        if photo:
+            db.execute("UPDATE cat_photos SET status='rejected',reviewed_at=? WHERE photo_id=?",
+                       (iso_now(), target_id))
+            log_cat_change(db, cat_id, "photo_removed", target_id, "", source, "public-review")
+        if cat[2]:
+            db.execute("UPDATE cats SET cover_path=NULL,cover_revision='' WHERE cat_id=?", (cat_id,))
+            log_cat_change(db, cat_id, "cover", cat[2], "", source, "public-review")
 
 
 def vote_review(db, token, task_id, vote):
@@ -1298,6 +1627,16 @@ def vote_review(db, token, task_id, vote):
                       "FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
     if not task or task[0] != "pending":
         raise ValueError("task closed")
+    owner_row = None
+    if task[6] == "photo":
+        owner_row = db.execute("SELECT device_hash FROM cat_photos WHERE photo_id=?", (task[5],)).fetchone()
+    elif task[6] == "note":
+        owner_row = db.execute("SELECT device_hash FROM cat_note_revisions WHERE revision_id=?",
+                               (task[5],)).fetchone()
+    elif task[6] == "appeal":
+        owner_row = db.execute("SELECT device_hash FROM appeals WHERE appeal_id=?", (task[5],)).fetchone()
+    if owner_row and owner_row[0] == digest:
+        raise ValueError("own review")
     assets = None
     if task[6] == "photo" and task[1] + (vote == "yes") >= 4:
         photo = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=?", (task[5],)).fetchone()
@@ -1317,7 +1656,7 @@ def vote_review(db, token, task_id, vote):
                       "FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
     for_count, against, skip, quorum, target, target_type = task
     decision = ""
-    threshold = 2 if target_type == "note" else 4
+    threshold = 2 if target_type == "note" else (3 if target_type == "appeal" else 4)
     quorum_reached = for_count + against + skip >= quorum
     if quorum_reached and for_count >= threshold:
         decision = "approved"
@@ -1344,6 +1683,11 @@ def vote_review(db, token, task_id, vote):
                 if row:
                     db.execute("INSERT OR REPLACE INTO cat_notes(cat_id,text,updated_at,updated_by) "
                                "VALUES(?,?,?,?)", (row[0], row[1], iso_now(), row[2]))
+        elif target_type == "appeal":
+            db.execute("UPDATE appeals SET status=?,resolved_at=? WHERE appeal_id=?",
+                       (decision, iso_now(), target))
+            if decision == "approved":
+                apply_appeal_changes(db, target)
     return {"decision": decision or "pending", "votes_for": for_count,
             "votes_against": against, "votes_skip": skip, "quorum": quorum,
             "kind": target_type}
@@ -1449,7 +1793,7 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     rows = db.execute("SELECT course, method FROM rules WHERE term = ? ORDER BY course", (term,)).fetchall()
                 return self.reply(200, {"term":term, "rules": [{"course": course, "method": method} for course, method in rows]})
-            if path.path in ("/admin", "/admin/feedback", "/admin/courses", "/admin/devices", "/admin/reviews"):
+            if path.path in ("/admin", "/admin/feedback", "/admin/courses", "/admin/devices", "/admin/reviews", "/admin/appeals", "/admin/changes"):
                 if self.limited(80): return self.error(429)
                 if not self.authorized(): return
                 query = parse_qs(path.query)
@@ -1462,6 +1806,10 @@ class Handler(BaseHTTPRequestHandler):
                         page = devices_page(db, query.get("message", [""])[0])
                     elif path.path == "/admin/reviews":
                         page = reviews_page(db)
+                    elif path.path == "/admin/changes":
+                        page = changes_page(db)
+                    elif path.path == "/admin/appeals":
+                        page = appeals_page(db)
                     else:
                         if "from" in query or "to" in query:
                             end = parse_day(query.get("to", [str(today())])[0])
@@ -1488,7 +1836,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if route not in ("/v1/stats", "/v1/feedback", "/v1/suggestions", "/admin/review", "/admin/device",
                              "/v1/device", "/v1/cats/photos", "/v1/cats/gallery", "/v1/cats/note",
-                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel"):
+                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel", "/v1/cats/submissions", "/v1/cats/photo/cancel", "/v1/admin/cat", "/v1/reviews/references", "/admin/appeals/cancel"):
                 return self.error(404)
             if not self.app_version_allowed(route): return
             quota = {"/admin/review": 120, "/v1/suggestions": 24, "/v1/cats/photos": 12,
@@ -1497,7 +1845,9 @@ class Handler(BaseHTTPRequestHandler):
                      "/v1/cats/photo/delete": 60, "/v1/cats/like": 120, "/v1/appeals": 24,
                      "/v1/review/vote": 120, "/v1/admin/import": 2000, "/v1/admin/preview": 2000,
                      "/v1/admin/cover": 240, "/v1/cats/ranking": 120, "/v1/cats/vote": 60,
-                     "/v1/suggestions/cancel": 24, "/v1/appeals/cancel": 24}.get(route, 40)
+                     "/v1/suggestions/cancel": 24, "/v1/appeals/cancel": 24,
+                     "/v1/cats/submissions": 60, "/v1/cats/photo/cancel": 24,
+                     "/v1/admin/cat": 60, "/v1/reviews/references": 60}.get(route, 40)
             if not RATE_LIMIT_DISABLED and self.limited(quota): return self.error(429)
             size = int(self.headers.get("Content-Length", "0"))
             max_size = 7 * 1024 * 1024 if route in ("/v1/cats/photos", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover") else 24000
@@ -1531,6 +1881,17 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     return self.reply(303, "", headers=(("Location", "../admin/devices"),))
                 return self.reply(303, "", headers=(("Location", "../admin/devices"),))
+            if route == "/admin/appeals/cancel":
+                if not self.authorized(): return
+                if self.headers.get("Origin") != os.environ["NYNU_ORIGIN"]: return self.error(403)
+                form = parse_qs(self.rfile.read(size).decode())
+                appeal_id = form.get("id", [""])[0]
+                try:
+                    with database() as db:
+                        admin_cancel_appeal(db, appeal_id)
+                except ValueError:
+                    return self.reply(303, "", headers=(("Location", "../appeals"),))
+                return self.reply(303, "", headers=(("Location", "../appeals"),))
             if self.headers.get_content_type() != "application/json": return self.error(415)
             data = json.loads(self.rfile.read(size))
             if route == "/v1/device":
@@ -1544,8 +1905,32 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     result = save_cat_photo(db, data.get("token"), data.get("cat_id", ""),
                                             data.get("cat_name", ""), data.get("image", ""),
-                                            data.get("caption", ""), data.get("raw") is True)
+                                            data.get("caption", ""), data.get("raw") is True,
+                                            data.get("direct") is True)
                 return self.reply(202, result)
+            if route == "/v1/cats/submissions":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = my_submissions(db, data.get("token"))
+                return self.reply(200, result)
+            if route == "/v1/cats/photo/cancel":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = cancel_submission(db, data.get("token"), data.get("photo_id", ""))
+                return self.reply(200, result)
+            if route == "/v1/admin/cat":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = admin_cat(db, data.get("token"), data.get("action", ""),
+                                       data.get("cat_id", ""), data.get("name", ""),
+                                       data.get("status", ""), data.get("note"))
+                return self.reply(200, result)
+            if route == "/v1/reviews/references":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = review_references(db, data.get("token"), data.get("task_id", ""),
+                                               data.get("offset", 0))
+                return self.reply(200, result)
             if route == "/v1/admin/import":
                 if not self.authorized(): return
                 if not isinstance(data, dict): return self.error()
@@ -1629,7 +2014,8 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     result = save_appeal(db, data.get("token"), data.get("target_type", ""),
                                          data.get("target_id", ""), data.get("reason_type", ""),
-                                         data.get("detail", ""), data.get("contact", ""))
+                                         data.get("detail", ""), data.get("contact", ""),
+                                         data.get("suggest_name", ""), data.get("suggest_status", ""))
                 return self.reply(202, result)
             if route == "/v1/appeals/cancel":
                 if not isinstance(data, dict): return self.error()
