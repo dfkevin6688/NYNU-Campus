@@ -618,28 +618,34 @@ def thumb_data(path):
         return ""
 
 
-def grid_thumb_data(path):
-    """Small square-ish grid asset; the viewer still loads /preview separately."""
+def grid_thumb_data(path, photo_id):
+    """Small square-ish grid asset; cache it after the first request."""
+    cached = CAT_DIR / "grid" / (photo_id + ".jpg")
+    if cached.is_file():
+        return thumb_data(cached)
     try:
         from PIL import Image
         image = Image.open(path).convert("RGB")
         image.thumbnail((320, 320), getattr(Image, "Resampling", Image).LANCZOS)
-        out = io.BytesIO()
-        image.save(out, "JPEG", quality=78, optimize=True)
-        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        image.save(cached, "JPEG", quality=78, optimize=True)
+        return thumb_data(cached)
     except Exception:
         return thumb_data(path)
 
 
-def view_thumb_data(path):
+def view_thumb_data(path, photo_id):
     """Aspect-preserving tiny image for the viewer's first paint."""
+    cached = CAT_DIR / "view" / (photo_id + ".jpg")
+    if cached.is_file():
+        return thumb_data(cached)
     try:
         from PIL import Image
         image = Image.open(path).convert("RGB")
         image.thumbnail((360, 360), getattr(Image, "Resampling", Image).LANCZOS)
-        out = io.BytesIO()
-        image.save(out, "JPEG", quality=78, optimize=True)
-        return "data:image/jpeg;base64," + base64.b64encode(out.getvalue()).decode()
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        image.save(cached, "JPEG", quality=78, optimize=True)
+        return thumb_data(cached)
     except Exception:
         return ""
 
@@ -802,6 +808,7 @@ def save_import_photo(db, data):
                    "caption,status,created_at,reviewed_at) VALUES(?,?,?,?,?,?,?,?,?)",
                    (photo_id, cat_id, "bulk-import", str(original_path), str(thumb_path),
                     "单猫确认压缩导入", "approved", stamp, stamp))
+    invalidate_browse(photo_id)
     return {"photo_id": photo_id, "status": "replaced" if exists else "approved"}
 
 
@@ -922,10 +929,11 @@ def browse_preview_data(path, photo_id):
 
 
 def invalidate_browse(photo_id):
-    try:
-        (CAT_DIR / "browse" / (photo_id + ".jpg")).unlink()
-    except OSError:
-        pass
+    for folder in ("browse", "grid", "view"):
+        try:
+            (CAT_DIR / folder / (photo_id + ".jpg")).unlink()
+        except OSError:
+            pass
 
 
 def save_import_preview(db, data):
@@ -1070,8 +1078,8 @@ def cat_gallery(db, token, cat_id, offset=0, limit=6, revision=None):
         (digest, cat_id, limit, offset)).fetchall()
     note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
     next_offset = offset + len(rows) if offset + len(rows) < total else None
-    return {"photos": [{"photo_id": row[0], "thumb": grid_thumb_data(row[1]),
-                        "view": view_thumb_data(row[3] or row[4]), "caption": row[2],
+    return {"photos": [{"photo_id": row[0], "thumb": grid_thumb_data(row[1], row[0]),
+                        "view": view_thumb_data(row[3] or row[4], row[0]), "caption": row[2],
                         "likes": row[5], "liked": bool(row[6])} for row in rows],
             "note": note[0] if note else "", "total": total, "offset": offset,
             "next_offset": next_offset, "photo_revision": photo_revision}

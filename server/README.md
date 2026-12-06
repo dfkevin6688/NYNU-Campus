@@ -132,6 +132,8 @@ https://cat.example.com/nynu/admin/devices
     ├── preview/      1600 预览
     ├── thumb/        600 方形缩略图
     ├── browse/       1080 浏览图
+    ├── grid/         320 网格缩略图缓存
+    ├── view/         360 首帧浏览图缓存
     └── covers/       猫咪自定义封面
 ```
 
