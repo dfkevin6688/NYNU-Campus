@@ -20,7 +20,7 @@
 - **咪咪档案**：校园猫公开档案，支持搜索、详情、照片墙、点赞、关注、上传公审、信息纠错和排行榜，不登录也能浏览。
 - **进度反馈**：「我的 → 进度反馈」提交新增功能、改进建议或问题，最多 500 字。
 
-各版本更新说明见 [GitHub Releases](https://github.com/dfkevin6688/NYNU-Campus/releases)。
+各版本更新说明见 [GitHub Releases](https://github.com/dfkevin6688/NYNU-Campus/releases)。接口分层、鉴权、Java ↔ WebView 桥接和本地存储约定见 [接口总览](接口总览.md)。
 
 当前版本：**0.5**（Android 版本号 `versionCode 44`）。
 
