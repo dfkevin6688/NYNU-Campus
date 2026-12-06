@@ -58,10 +58,11 @@ install -d -m 755 "$WWW"
 install -d -m 700 -o nynu -g nynu "$DATA"
 install -d -m 700 -o nynu -g nynu \
   "$DATA/cats" "$DATA/cats/original" "$DATA/cats/preview" \
-  "$DATA/cats/thumb" "$DATA/cats/browse" "$DATA/cats/grid" "$DATA/cats/view" "$DATA/cats/covers"
+  "$DATA/cats/thumb" "$DATA/cats/browse" "$DATA/cats/view" "$DATA/cats/covers"
 
 install -m 644 "$SCRIPT_DIR/campus_service.py" "$APP/campus_service.py"
 install -m 644 "$SCRIPT_DIR/promote_device.py" "$APP/promote_device.py"
+install -m 644 "$SCRIPT_DIR/warm_caches.py" "$APP/warm_caches.py"
 install -m 644 "$SCRIPT_DIR/requirements.txt" "$APP/requirements.txt"
 install -m 644 "$SCRIPT_DIR/nynu-campus.service" /etc/systemd/system/nynu-campus.service
 

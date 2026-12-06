@@ -1078,9 +1078,8 @@ def cat_gallery(db, token, cat_id, offset=0, limit=6, revision=None):
         (digest, cat_id, limit, offset)).fetchall()
     note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
     next_offset = offset + len(rows) if offset + len(rows) < total else None
-    return {"photos": [{"photo_id": row[0], "thumb": grid_thumb_data(row[1], row[0]),
-                        "view": view_thumb_data(row[3] or row[4], row[0]), "caption": row[2],
-                        "likes": row[5], "liked": bool(row[6])} for row in rows],
+    return {"photos": [{"photo_id": row[0], "thumb": view_thumb_data(row[3] or row[4], row[0]),
+                        "caption": row[2], "likes": row[5], "liked": bool(row[6])} for row in rows],
             "note": note[0] if note else "", "total": total, "offset": offset,
             "next_offset": next_offset, "photo_revision": photo_revision}
 

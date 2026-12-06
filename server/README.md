@@ -9,6 +9,7 @@
 server/
 ├── campus_service.py           API、相册、公审、后台、OTA
 ├── promote_device.py           设备提权 CLI
+├── warm_caches.py              预生成 360px 浏览图/可选 1080px
 ├── requirements.txt             Python 依赖（Pillow）
 ├── deploy.sh                   一键初始化脚本
 ├── nginx.conf                  Nginx 反向代理模板
@@ -132,7 +133,6 @@ https://cat.example.com/nynu/admin/devices
     ├── preview/      1600 预览
     ├── thumb/        600 方形缩略图
     ├── browse/       1080 浏览图
-    ├── grid/         320 网格缩略图缓存
     ├── view/         360 首帧浏览图缓存
     └── covers/       猫咪自定义封面
 ```
@@ -180,6 +180,27 @@ curl -I https://cat.example.com/nynu/releases/nynu-campus-0.4-40.apk
 ```
 
 App 请求 `/v1/update` 时会自动拼上 `/nynu`，所以清单里写 `/releases/...` 即可。
+
+## 预热图片缓存
+
+照片较多时，首次打开一张新猫会现场生成小图。部署后可以预生成：
+
+```bash
+sudo -u nynu /opt/nynu-campus/venv/bin/python   /opt/nynu-campus/warm_caches.py
+```
+
+同时生成 1080px 浏览图：
+
+```bash
+sudo -u nynu /opt/nynu-campus/venv/bin/python   /opt/nynu-campus/warm_caches.py --browse
+```
+
+缓存目录：
+
+```text
+/var/lib/nynu-campus/cats/view/
+/var/lib/nynu-campus/cats/browse/
+```
 
 ## 更新服务端
 
