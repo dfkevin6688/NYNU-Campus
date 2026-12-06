@@ -57,7 +57,7 @@ install -d -m 755 "$APP"
 install -d -m 755 "$WWW"
 install -d -m 755 -o nynu -g nynu "$DATA"
 install -d -m 755 -o nynu -g nynu \
-  "$DATA/cats" "$DATA/cats/original" "$DATA/cats/preview" \
+  "$DATA/cats" "$DATA/cats/original" \
   "$DATA/cats/thumb" "$DATA/cats/browse" "$DATA/cats/view" "$DATA/cats/covers"
 
 install -m 644 "$SCRIPT_DIR/campus_service.py" "$APP/campus_service.py"
@@ -116,14 +116,14 @@ systemctl reload nginx
 echo
 echo "服务已启动："
 echo "  API:   $ORIGIN"
-echo "  健康检查: https://$DOMAIN/nynu/v1/update （未配置更新清单时返回 404 属正常）"
+echo "  健康检查（配置 HTTPS 后）: https://$DOMAIN/nynu/v1/update （未配置更新清单时返回 404 属正常）"
 echo
 echo "下一步申请 HTTPS 证书（先让 DNS 指向这台服务器）："
 echo "  apt-get install -y certbot python3-certbot-nginx"
 echo "  certbot --nginx -d $DOMAIN"
 echo
 echo "第一次提权：App 里复制设备码后执行"
-echo "  sudo -u nynu $APP/venv/bin/python $APP/promote_device.py promote ABC-234 --role admin"
+echo "  sudo -u nynu $APP/venv313/bin/python $APP/promote_device.py promote ABC-234 --role admin"
 echo
 echo "备份数据："
 echo "  tar -czf nynu-backup-$(date +%F).tar.gz $DATA"

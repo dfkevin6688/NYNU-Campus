@@ -1,6 +1,6 @@
-import multiprocessing
+import os
 
-bind = "127.0.0.1:8781"
+bind = "127.0.0.1:" + os.environ.get("NYNU_PORT", "8781")
 workers = 2
 threads = 4
 worker_class = "gthread"

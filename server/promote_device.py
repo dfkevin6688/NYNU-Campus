@@ -80,7 +80,7 @@ def main():
             conn.execute("UPDATE devices SET role='user',last_seen=? WHERE device_hash=?",
                          (now(), row["device_hash"]))
         elif args.command == "ban":
-            conn.execute("UPDATE devices SET status='banned',last_seen=? WHERE device_hash=?",
+            conn.execute("UPDATE devices SET status='blocked',last_seen=? WHERE device_hash=?",
                          (now(), row["device_hash"]))
         elif args.command == "unban":
             conn.execute("UPDATE devices SET status='active',last_seen=? WHERE device_hash=?",

@@ -24,7 +24,7 @@ server/
 ## 服务器要求
 
 - Ubuntu 22.04 / 24.04（其他使用 systemd + Nginx 的 Linux 也可）
-- Python 3.11+，推荐 3.13
+- Python 3.10+，推荐 3.13
 - 1 核 1 GB 内存起步，照片多时建议 2 GB
 - 一个已解析到服务器 IP 的域名
 - 开放 80/443，Gunicorn 端口只监听 127.0.0.1
