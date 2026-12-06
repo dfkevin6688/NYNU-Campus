@@ -222,7 +222,10 @@ def saved_admin_range(cookie_header):
 def stats(db, data):
     if not isinstance(data, dict) or data.keys() != {"batch", "install", "version", "events"}:
         raise ValueError("format")
-    if not is_uuid(data["batch"]) or not is_uuid(data["install"]) or not matches(VERSION, data["version"]):
+    if not is_uuid(data["batch"]) or not matches(VERSION, data["version"]):
+        raise ValueError("format")
+    install = data["install"]
+    if not isinstance(install, str) or not (is_uuid(install) or re.fullmatch(r"bind-[a-f0-9]{64}", install)):
         raise ValueError("format")
     events = data["events"]
     if not isinstance(events, list) or not 1 <= len(events) <= 150:

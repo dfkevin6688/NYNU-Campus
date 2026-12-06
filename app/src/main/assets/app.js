@@ -1759,6 +1759,60 @@ function ujingEntry() {
   return todayUtilityCard("洗衣", "washer", content, "go-ujing", "去洗衣", refresh, "ujing");
 }
 
+function dryerEntry() {
+  if (!nativeApp || typeof window.CampusAccount?.openAlipay !== "function") return "";
+  return todayUtilityCard("吹风机", "scan", '<p class="today-mini-empty">用支付宝扫一扫实体二维码</p>',
+    "dryer-scan", "打开支付宝扫一扫", "", "dryer");
+}
+
+function openDryerScanner() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.setAttribute("capture", "environment");
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    if (file) decodeDryerQr(file);
+  });
+  input.click();
+}
+
+function decodeDryerQr(file) {
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  image.onload = () => {
+    URL.revokeObjectURL(url);
+    try {
+      const canvas = document.createElement("canvas");
+      const scale = Math.min(1, 1200 / Math.max(image.width, image.height));
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      const context = canvas.getContext("2d");
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const text = window.jsQR?.(pixels.data, pixels.width, pixels.height)?.data?.trim();
+      if (!text) { notice("没有识别出吹风机二维码，请靠近一点重拍"); return; }
+      let target;
+      try { target = new URL(text); } catch { notice("这不是吹风机二维码"); return; }
+      if (!target.hostname.endsWith("qiekj.com") || target.pathname !== "/skip") {
+        notice("这不是吹风机二维码");
+        return;
+      }
+      const scheme = "alipays://platformapi/startapp?saId=10000007&qrcode=" +
+        encodeURIComponent(text);
+      if (!window.CampusAccount.openAlipay(scheme)) {
+        notice("无法打开支付宝，请确认已安装");
+        return;
+      }
+      notice("正在打开支付宝…");
+    } catch {
+      notice("二维码识别失败，请重新拍照");
+    }
+  };
+  image.onerror = () => { URL.revokeObjectURL(url); notice("图片读取失败"); };
+  image.src = url;
+}
+
 function refreshButton(label, action, {loading = false, disabled = loading, text = "", style = "tinybtn"} = {}) {
   return '<button type="button" class="' + style + ' refresh-button' + (text ? "" : " refresh-icon") +
     '" data-act="' + action + '" aria-label="' + esc(loading ? label + "，正在读取" : label) + '" title="' + esc(label) +
@@ -2039,6 +2093,7 @@ function home() {
       {id: "homework", html: todayHomeworkCard(tasks)},
       {id: "water", html: waterEntry()},
       {id: "ujing", html: ujingEntry()},
+      {id: "dryer", html: dryerEntry()},
       {id: "library", html: libraryEntry()},
       {id: "grades", html: todayUtilityCard("成绩查询", "chart", '<p class="today-mini-empty">本学期和历史成绩</p>',
         "grades", "查看成绩", "", "grades")},
@@ -3041,6 +3096,12 @@ async function removeSchoolAccount(index) {
 }
 function act(a) {
   if (a.startsWith("cat-")) { cats.action(a); return; }
+  if (a === "dryer-scan") {
+    const opened = window.CampusAccount?.openAlipay?.(
+      "alipays://platformapi/startapp?appId=10000007");
+    if (!opened) notice("无法打开支付宝，请确认已安装");
+    return;
+  }
   if (a === "go-curriculum" && tab === "home") {
     curriculum.reset();
     got("curriculum");

@@ -501,7 +501,7 @@ const ujing = (() => {
 
   function storeLocation(name) {
     const normalized = name.normalize("NFKC").trim().replace(/[—－]/g, "-");
-    const address = /^([东中西]区)[\s-]*(\d+)([A-Z])?(?:号楼洗衣房|号洗衣房|号楼|公寓|宿舍楼|栋)?[\s-]*(.*)$/i.exec(normalized);
+    const address = /^([东中西]区)[\s-]*(\d+)([A-Z])?(?:号楼洗衣房|号洗衣房|号楼|号?公寓|号?宿舍楼|栋)?[\s-]*(.*)$/i.exec(normalized);
     if (!address) {
       const [building, ...points] = normalized.split(/\s*-\s*/);
       return {area: "", building, floor: "unknown", point: points.join("-")};

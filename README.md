@@ -19,7 +19,7 @@
 
 各版本更新说明见 [GitHub Releases](https://github.com/dfkevin6688/NYNU-Campus/releases)。
 
-当前版本：**0.4.1**（Android 版本号 `versionCode 41`）。
+当前版本：**0.4.2**（Android 版本号 `versionCode 42`）。
 
 ## 咪咪档案
 
@@ -73,7 +73,7 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-当前版本：**0.4.1**（Android 版本号 `versionCode 41`）。上一个公开版本是 **0.4**（`versionCode 40`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
+当前版本：**0.4.2**（Android 版本号 `versionCode 42`）。上一个公开版本是 **0.4.1**（`versionCode 41`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
 
 覆盖安装需要与 0.1 相同包名、相同正式签名和更高的版本号；不要用卸载作为默认升级操作，否则可能丢失本机数据。
 

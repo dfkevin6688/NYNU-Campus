@@ -2162,6 +2162,11 @@ body.card-dragging { overflow:hidden; overscroll-behavior:none; }
 .login-field input { width: 100%; box-sizing: border-box; padding: 15px 16px; font: inherit;
   color: var(--ink); background: var(--pane); border: 1px solid var(--rule); border-radius: 13px; }
 .login-field input::placeholder { color: var(--muted); opacity: .65; }
+.login-field:focus-within,
+.login-field input:focus {
+  outline: none;
+  box-shadow: none;
+}
 .login-row { display: flex; gap: 10px; align-items: stretch; }
 .login-row input { flex: 1 1 auto; min-width: 0; }
 .login-pill { flex: 0 0 auto; padding: 0 15px; border: 0; border-radius: 13px; font: inherit;

@@ -259,6 +259,52 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public boolean serviceConfigured() { return network.configured(); }
+
+        /**
+         * Open a verified Alipay mini-program link.  The WebView blocks custom
+         * schemes, so this bridge is the only place that launches Alipay.
+         */
+        @JavascriptInterface public boolean openAlipay(String link) {
+            if (link == null || link.length() > 8192 || !link.startsWith("alipays://")) return false;
+            try {
+                android.net.Uri uri = android.net.Uri.parse(link);
+                String appId = uri.getQueryParameter("appId");
+                String page = uri.getQueryParameter("page");
+                String h5 = uri.getQueryParameter("url");
+                String said = uri.getQueryParameter("saId");
+                String qr = uri.getQueryParameter("qrcode");
+                boolean miniProgram = "2021006136615166".equals(appId) && "pages/skip/skip".equals(page);
+                boolean h5Page = "20000067".equals(appId) && h5 != null;
+                if (h5Page) {
+                    android.net.Uri target = android.net.Uri.parse(h5);
+                    h5Page = "https".equalsIgnoreCase(target.getScheme())
+                            && "h5.qiekj.com".equalsIgnoreCase(target.getHost())
+                            && "/skip".equals(target.getPath());
+                }
+                boolean scannedQr = "10000007".equals(said) && qr != null;
+                if (scannedQr) {
+                    android.net.Uri target = android.net.Uri.parse(qr);
+                    scannedQr = "https".equalsIgnoreCase(target.getScheme())
+                            && "h5.qiekj.com".equalsIgnoreCase(target.getHost())
+                            && "/skip".equals(target.getPath());
+                }
+                boolean scanner = "10000007".equals(appId) && page == null && qr == null && said == null;
+                if (!"alipays".equalsIgnoreCase(uri.getScheme())
+                        || !"platformapi".equalsIgnoreCase(uri.getHost())
+                        || !"/startapp".equals(uri.getPath())
+                        || (!miniProgram && !h5Page && !scannedQr && !scanner)) {
+                    return false;
+                }
+                Intent intent = new Intent(Intent.ACTION_VIEW, uri)
+                        .setPackage("com.eg.android.AlipayGphone")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                return true;
+            } catch (android.content.ActivityNotFoundException | SecurityException | IllegalArgumentException e) {
+                android.widget.Toast.makeText(MainActivity.this, "未安装支付宝或无法打开", android.widget.Toast.LENGTH_SHORT).show();
+                return false;
+            }
+        }
         @JavascriptInterface public void serviceRequest(String id, String operation, String body) {
             runOnUiThread(() -> {
                 if (!isDestroyed() && (screen != null && "file:///android_asset/index.html".equals(screen.getUrl()))) {

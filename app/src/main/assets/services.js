@@ -37,6 +37,13 @@ function randomId() {
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2,"0"));
   return [hex.slice(0,4), hex.slice(4,6), hex.slice(6,8), hex.slice(8,10), hex.slice(10)].map(part => part.join("")).join("-");
 }
+function stableInstallId() {
+  try {
+    const token = network?.bindingToken?.() || "";
+    if (/^bind-[a-f0-9]{64}$/.test(token)) return token;
+  } catch {}
+  return randomId();
+}
 function storeStats() {
   try { localStorage.setItem(queueKey, JSON.stringify(statsQueue)); } catch {}
 }
@@ -85,6 +92,8 @@ async function uploadStats() {
     const reply = await callService("stats", statsQueue.batch);
     if (consent && statsEpoch === epoch && reply.accepted) {
       statsQueue.batch = null;
+      const stable = stableInstallId();
+      if (statsQueue.install !== stable) statsQueue.install = stable;
       storeStats();
     }
   } catch {}
@@ -94,7 +103,7 @@ function setStatsConsent(enabled) {
   try {
     localStorage.setItem(consentKey, JSON.stringify(enabled));
     if (enabled && consent !== true) {
-      statsQueue = {install:randomId(),events:[],batch:null};
+      statsQueue = {install:stableInstallId(),events:[],batch:null};
       storeStats();
     }
   } catch {}
@@ -118,7 +127,7 @@ function setStatsConsent(enabled) {
 function promptStatsAfterSchoolLogin() {
   if (!network || consent !== null || !validSchoolAccount(activeSchoolAccount) || $("dialog").open) return;
   openSheet("是否共享使用数据？",
-    '<div class="usage-consent-copy"><p>同意后会通过随机安装编号统计启动次数、功能使用次数、应用版本，以及登录和同步是否成功。不统计具体学生人数。</p>' +
+    '<div class="usage-consent-copy"><p>同意后会通过设备码统计启动次数、功能使用次数、应用版本，以及登录和同步是否成功。不统计具体学生人数。</p>' +
     '<p>不会共享学号、密码、课表、成绩、作业或电量。不同意不影响使用，可在「我的 → 隐私」随时更改。</p></div>',
     '<button class="tinybtn consent-cancel" data-act="stats-disable" autofocus>不共享</button>' +
     btn("同意共享", "stats-enable", "tinybtn consent-enable"), false);
@@ -129,6 +138,13 @@ function promptStatsAfterSchoolLogin() {
 function beginOptionalServices() {
   if (!network) return;
   if (consent === true && !statsQueue) setStatsConsent(false);
+  if (consent === true && statsQueue && !statsQueue.batch) {
+    const stable = stableInstallId();
+    if (statsQueue.install !== stable) {
+      statsQueue.install = stable;
+      storeStats();
+    }
+  }
   if (consent === true) {
     trackUsage("open", "app");
     trackUsage("module", tab);
