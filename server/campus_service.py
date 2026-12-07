@@ -1100,42 +1100,42 @@ def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=Fal
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
     original_path = CAT_DIR / "original" / (photo_id + ".jpg")
     thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
-    if raw and image_value.startswith("data:image/jpeg"):
-        original_path.write_bytes(raw)
-    else:
-        image.save(original_path, "JPEG", quality=90, optimize=True)
-    thumb.save(thumb_path, "JPEG", quality=82, optimize=True)
-    if cat_id:
-        if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+    try:
+        if raw and image_value.startswith("data:image/jpeg"):
+            original_path.write_bytes(raw)
+        else:
+            image.save(original_path, "JPEG", quality=90, optimize=True)
+        thumb.save(thumb_path, "JPEG", quality=82, optimize=True)
+        assets = photo_assets(original_path, photo_id, private=not direct)
+        if cat_id:
+            if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+                db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
+                           (cat_id, cat_name or cat_id, "pending", iso_now()))
+        else:
+            cat_id = "new-" + secrets.token_hex(8)
             db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
-                       (cat_id, cat_name or cat_id, "pending", iso_now()))
-    else:
-        cat_id = "new-" + secrets.token_hex(8)
-        db.execute("INSERT INTO cats(cat_id,name,status,created_at) VALUES(?,?,?,?)",
-                   (cat_id, cat_name, "pending", iso_now()))
-    task_id = secrets.token_hex(16)
-    stamp = iso_now()
-    if direct:
-        thumb_revision, browse_revision = photo_assets(str(original_path), photo_id)
+                       (cat_id, cat_name, "pending", iso_now()))
+        stamp = iso_now()
+        status = "approved" if direct else "pending"
         db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
                    "caption,status,created_at,reviewed_at,thumb_revision,browse_revision) "
                    "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                    (photo_id, cat_id, digest, str(original_path), str(thumb_path),
-                    str(caption or "")[:120], "approved", stamp, stamp,
-                    thumb_revision, browse_revision))
+                    str(caption or "")[:120], status, stamp, stamp if direct else None, *assets))
+        result = {"photo_id": photo_id, "status": status, "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
+        if direct:
+            result["direct"] = True
+        else:
+            task_id = secrets.token_hex(16)
+            db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,"
+                       "quorum,created_at) VALUES(?,?,?,?,?,?,?)",
+                       (task_id, "photo", photo_id, cat_id, "pending", 5, stamp))
+            result["task_id"] = task_id
         invalidate_cover(cat_id)
-        return {"photo_id": photo_id, "status": "approved", "direct": True,
-                "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
-    db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
-               "caption,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
-               (photo_id, cat_id, digest, str(original_path), str(thumb_path),
-                str(caption or "")[:120], "pending", stamp))
-    db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,"
-               "quorum,created_at) VALUES(?,?,?,?,?,?,?)",
-               (task_id, "photo", photo_id, cat_id, "pending", 5, stamp))
-    invalidate_cover(cat_id)
-    return {"photo_id": photo_id, "task_id": task_id, "status": "pending",
-            "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
+        return result
+    except Exception:
+        remove_photo_files(photo_id)
+        raise
 
 
 def save_import_photo(db, data):
@@ -1176,6 +1176,7 @@ def save_import_photo(db, data):
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         photo_id = secrets.token_hex(16)
     replace = data.get("replace") is True
+    db.execute("BEGIN IMMEDIATE")
     exists = db.execute("SELECT 1 FROM cat_photos WHERE photo_id=?", (photo_id,)).fetchone()
     if exists and not replace:
         return {"photo_id": photo_id, "status": "exists"}
@@ -1527,10 +1528,6 @@ def save_import_preview(db, data):
     photo_id = data.get("photo_id")
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
-    row = db.execute("SELECT cat_id FROM cat_photos WHERE photo_id=? AND status='approved'",
-                     (photo_id,)).fetchone()
-    if not row:
-        raise ValueError("photo")
     preview = data.get("preview")
     thumb = data.get("thumb")
     if not isinstance(preview, str) or not preview.startswith("data:image/jpeg"):
@@ -1548,6 +1545,10 @@ def save_import_preview(db, data):
                 thumb_raw = None
     except Exception:
         raise ValueError("preview")
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND status='approved'",
+                      (photo_id,)).fetchone():
+        raise ValueError("photo")
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
     thumb_path = CAT_DIR / "thumb" / (photo_id + ".jpg")
     if thumb_raw:
@@ -1563,6 +1564,26 @@ def save_import_preview(db, data):
     return {"photo_id": photo_id, "status": "preview"}
 
 
+def remove_photo_files(photo_id, recorded_paths=()):
+    base = CAT_DIR.resolve()
+    paths = set()
+    for value in recorded_paths:
+        if value:
+            path = Path(value).absolute()
+            if path.resolve().is_relative_to(base):
+                paths.add(path)
+
+    filename = re.compile(rf"{photo_id}(?:\.(?:[a-f0-9]{{16}}|[a-f0-9]{{64}}))?\.(?:jpg|jpeg|webp)")
+    folders = ("original", "thumb", "preview", "grid", "view", "browse", "pending/view", "pending/browse")
+    for name in folders:
+        folder = base / name
+        if folder.resolve().is_relative_to(base):
+            paths.update(path for path in folder.glob(f"{photo_id}.*") if filename.fullmatch(path.name))
+
+    for path in paths:
+        path.unlink(missing_ok=True)
+
+
 def delete_cat_photo(db, token, photo_id, privileged=False):
     if not privileged:
         _digest, _code, role, status = register_device(db, token)
@@ -1570,17 +1591,11 @@ def delete_cat_photo(db, token, photo_id, privileged=False):
             raise ValueError("admin")
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
-    row = db.execute("SELECT original_path,thumb_path,preview_path,cat_id FROM cat_photos WHERE photo_id=?",
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT original_path,thumb_path,preview_path FROM cat_photos WHERE photo_id=?",
                      (photo_id,)).fetchone()
     if not row:
         raise ValueError("photo")
-    base = CAT_DIR.resolve()
-    for value in row[:3]:
-        if not value:
-            continue
-        path = Path(value).resolve()
-        if str(path).startswith(str(base) + os.sep) and path.is_file():
-            path.unlink()
     task_ids = [r[0] for r in db.execute(
         "SELECT task_id FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,)).fetchall()]
     for task_id in task_ids:
@@ -1588,8 +1603,7 @@ def delete_cat_photo(db, token, photo_id, privileged=False):
     db.execute("DELETE FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,))
     db.execute("DELETE FROM cat_photos WHERE photo_id=?", (photo_id,))
     db.execute("DELETE FROM cat_photo_likes WHERE photo_id=?", (photo_id,))
-    invalidate_browse(photo_id)
-    invalidate_cover(row[3])
+    remove_photo_files(photo_id, row)
     return {"deleted": True, "photo_id": photo_id}
 
 
@@ -1916,25 +1930,20 @@ def vote_review(db, token, task_id, vote):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
-    task = db.execute("SELECT status,votes_for,votes_against,votes_skip,quorum,target_id,target_type "
+    task = db.execute("SELECT status,target_id,target_type "
                       "FROM review_tasks WHERE task_id=?", (task_id,)).fetchone()
     if not task or task[0] != "pending":
         raise ValueError("task closed")
     owner_row = None
-    if task[6] == "photo":
-        owner_row = db.execute("SELECT device_hash FROM cat_photos WHERE photo_id=?", (task[5],)).fetchone()
-    elif task[6] == "note":
+    if task[2] == "photo":
+        owner_row = db.execute("SELECT device_hash FROM cat_photos WHERE photo_id=?", (task[1],)).fetchone()
+    elif task[2] == "note":
         owner_row = db.execute("SELECT device_hash FROM cat_note_revisions WHERE revision_id=?",
-                               (task[5],)).fetchone()
-    elif task[6] == "appeal":
-        owner_row = db.execute("SELECT device_hash FROM appeals WHERE appeal_id=?", (task[5],)).fetchone()
+                               (task[1],)).fetchone()
+    elif task[2] == "appeal":
+        owner_row = db.execute("SELECT device_hash FROM appeals WHERE appeal_id=?", (task[1],)).fetchone()
     if owner_row and owner_row[0] == digest:
         raise ValueError("own review")
-    assets = None
-    if task[6] == "photo" and task[1] + (vote == "yes") >= 4:
-        photo = db.execute("SELECT original_path FROM cat_photos WHERE photo_id=?", (task[5],)).fetchone()
-        if photo:
-            assets = photo_assets(photo[0], task[5], private=True)
     db.execute("BEGIN IMMEDIATE")
     if not db.execute("SELECT 1 FROM review_tasks WHERE task_id=? AND status='pending'", (task_id,)).fetchone():
         raise ValueError("task closed")
@@ -1962,8 +1971,15 @@ def vote_review(db, token, task_id, vote):
             db.execute("UPDATE cat_photos SET status=?,reviewed_at=? WHERE photo_id=?",
                        (decision, iso_now(), target))
             if decision == "approved":
-                if assets is None:
-                    raise ValueError("派生图未就绪，请重试")
+                photo = db.execute("SELECT original_path,thumb_revision,browse_revision "
+                                   "FROM cat_photos WHERE photo_id=?", (target,)).fetchone()
+                if not photo:
+                    raise ValueError("photo")
+                assets = photo[1:]
+                if not all(revision and (CAT_DIR / "pending" / kind / f"{target}.{revision}.webp").is_file()
+                           for kind, revision in zip(("view", "browse"), assets)):
+                    # Pending uploads from before eager generation may lack private assets.
+                    assets = photo_assets(photo[0], target, private=True)
                 publish_review_assets(target, assets)
                 db.execute("UPDATE cat_photos SET thumb_revision=?,browse_revision=? WHERE photo_id=?",
                            (*assets, target))

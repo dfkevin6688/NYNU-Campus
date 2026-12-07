@@ -17,13 +17,17 @@ def main():
         covers = db.execute("SELECT cat_id,cover_path,cover_revision FROM cats "
                             "WHERE cover_path IS NOT NULL").fetchall()
         for photo_id, path, thumb, browse in rows:
-            new_thumb = service.versioned_asset(path, "view", photo_id)
-            new_browse = service.versioned_asset(path, "browse", photo_id) if args.browse else browse
-            if (thumb, browse) != (new_thumb, new_browse):
-                db.execute("UPDATE cat_photos SET thumb_revision=?,browse_revision=? "
-                           "WHERE photo_id=? AND original_path=? AND thumb_revision=? AND browse_revision=?",
-                           (new_thumb, new_browse, photo_id, path, thumb, browse))
-                db.commit()
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                current = db.execute("SELECT original_path,thumb_revision,browse_revision FROM cat_photos "
+                                     "WHERE photo_id=? AND status='approved'", (photo_id,)).fetchone()
+                if current != (path, thumb, browse):
+                    continue
+                new_thumb = service.versioned_asset(path, "view", photo_id)
+                new_browse = service.versioned_asset(path, "browse", photo_id) if args.browse else browse
+                if (thumb, browse) != (new_thumb, new_browse):
+                    db.execute("UPDATE cat_photos SET thumb_revision=?,browse_revision=? WHERE photo_id=?",
+                               (new_thumb, new_browse, photo_id))
         for cat_id, path, old in covers:
             try:
                 revision = service.versioned_asset(path, "covers", cat_id)
