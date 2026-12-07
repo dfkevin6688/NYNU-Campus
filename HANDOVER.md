@@ -1,16 +1,19 @@
-﻿# 交接说明（v0.5.2）
+# 交接说明（v0.5.2）
 
 日期：2026-12-07  
-当前版本：**0.5.2 / versionCode 46**  
-发布状态：源码改动在工作区（`build.gradle`、`cats-data.js`、`cats.js`），APK 已本地打出；**OTA 清单仍指向 0.5.1/45，GitHub 未更新**
-发布包：`releases/nynu-campus-0.5.2-46.apk`，SHA256 `e8ed0985dcae7dc9154b1988d134362ca0bee77e614b9148c443391775cfdd05`
+当前版本：**0.5.2 / versionCode 46**，已发布（OTA + GitHub Release 均指向它）  
+发布包：`releases/nynu-campus-0.5.2-46.apk`，1661410 B，SHA256 `5fbc675246882219d8003cba17a19e5946c5b031f6d1c97a0b073110f990d9bc`  
+源码：`main` = `7916e7e`；tag `v0.5.2` 指向 `d7d0a1c`（App 侧最后一次提交）  
+**工作区还有未提交的 App 改动**：`build.gradle` 47/0.5.3、`style.css` + `cats.js` 的封面编辑器重写（等修完一批 bug 再一起提交）
 
 ## 这一版改了什么
 
 - 猫咪名单改为**服务器单一真相**：全量目录到手后裁剪内置快照，`removed` 直接删除，冷启动按缓存再裁一次（`cats.js` 的 `pruneSeedToServer` / `refreshCatalog`）
 - 内置 `cats-data.js` 由 `tools/_sync_seed.py` 从生产目录生成，当前 57 条
 - 管理员新建的猫 2 分钟内不被误裁；正在看的猫被删会自动退回列表
-- 线上数据：57 只猫、约 1143 张展示照片、56 条介绍（只剩「贵妃」空着）
+- 电费楼层支持 A/B 座；咪咪页标题改为「共 57 只 · 在校 38」；短分类不再能滑到空白
+- 服务端 `7916e7e`：上传时就生成 `view/`(360) 和 `browse/`(1080)，普通投稿先落 `cats/pending/`、过审后硬链接公开；删除照片按 `photo_id` 清掉全部尺寸与历史版本
+- 线上数据：57 只猫、约 1146 张展示照片、56 条介绍（只剩「贵妃」空着）
 
 ## 先读什么
 

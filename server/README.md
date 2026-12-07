@@ -166,8 +166,13 @@ cat_id / field / old_value / new_value / source / actor / created_at
     ├── thumb/        600 方形缩略图
     ├── browse/       1080 WebP 浏览图
     ├── view/         360 WebP 首帧/网格图
-    └── covers/       猫咪封面（WebP 派生）
+    ├── covers/       猫咪封面（WebP 派生）
+    └── pending/      待审照片的私有 view/browse，公审通过后硬链接到公开目录
+        ├── view/
+        └── browse/
 ```
+
+`pending/` 只在审核期存在：普通投稿的派生图先生成到这里，`/v1/review/*` 通过私有的读取接口取用，Nginx 不暴露该目录。审核通过时用硬链接发布到 `view/`、`browse/`，不重复编码。
 
 这些目录必须归 `nynu` 用户所有，并允许 Nginx 读取派生图：
 
@@ -187,7 +192,10 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 - `browse/`：1080px 长边 WebP q80，从原图生成
 - `covers/`：160px WebP
 - 不再生成或依赖 1600px preview
-- 每张图只生成一次，请求阶段只读文件
+- **上传时就生成** `view/` 和 `browse/`：普通投稿写进 `pending/`，管理员直发直接写公开目录
+- 审核通过时把 `pending/` 里的文件硬链接到 `view/`、`browse/`；更早的待审图如果缺派生图，会在通过那一刻补生成
+- 删除照片按 `photo_id` 清理 `original/`、`thumb/`、`preview/`、`grid/`、`view/`、`browse/`、`pending/` 下的所有版本；同一只猫的其他照片和单独设置的封面不动
+- 请求阶段只读文件，不在请求里编码
 
 ## OTA 发布
 
