@@ -22,7 +22,7 @@
 
 各版本更新说明见 [GitHub Releases](https://github.com/dfkevin6688/NYNU-Campus/releases)。接口分层、鉴权、Java ↔ WebView 桥接和本地存储约定见 [接口总览](接口总览.md)。
 
-当前版本：**0.5**（Android 版本号 `versionCode 44`）。
+当前版本：**0.5.1**（Android 版本号 `versionCode 45`）。
 
 ## 咪咪档案
 
@@ -79,7 +79,9 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-当前版本：**0.5**（Android 版本号 `versionCode 44`）。上一个公开版本是 **0.4.2**（`versionCode 42`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
+**v0.5.1**：打开课表时按北京时间显示本周，直接读取本机已有课表，不额外联网同步。保留相邻周预加载。
+
+当前版本：**0.5.1**（Android 版本号 `versionCode 45`）。上一个公开版本是 **0.5**（`versionCode 44`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
 
 覆盖安装需要与 0.1 相同包名、相同正式签名和更高的版本号；不要用卸载作为默认升级操作，否则可能丢失本机数据。
 

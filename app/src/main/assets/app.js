@@ -347,7 +347,6 @@ function readSavedWeek() {
 }
 let personal = readSavedWeek(),
   usePersonal = !!personal;
-if (personal) week = personal.week;
 function checkedWeek(x) {
   const integer = Number.isInteger;
   return (
@@ -402,8 +401,8 @@ if (!checkedWeek(personal) || !personal.schoolLogin || !validSchoolAccount(activ
     personal.schoolAccount !== activeSchoolAccount) {
   personal = null;
   usePersonal = false;
-  week = semesterWeek(zhDate()) || 1;
 }
+week = usePersonal ? activePersonalWeek() : week;
 function weekBadge(c) {
   if (c[6] === "odd") return "单周";
   if (c[6] === "even") return "双周";
@@ -433,10 +432,8 @@ function listFor(w) {
     ]);
 }
 function activePersonalWeek() {
-  const w = semesterWeek(zhDate());
-  return personal.version === 2 && personal.covered.includes(w)
-    ? w
-    : personal.week;
+  // The week stored in the portal snapshot is the import week, not today's week.
+  return semesterWeek(zhDate()) ?? personal.week;
 }
 function lessonTime(c, w) {
   const date = usePersonal
@@ -2110,6 +2107,12 @@ function timetableDate(day, selectedWeek = week) {
 }
 
 let selectedColumn = null;
+let timetableDay = zhDate();
+function selectCurrentTimetableWeek() {
+  week = usePersonal ? activePersonalWeek() : semesterWeek(zhDate()) || 1;
+  timetableDay = zhDate();
+  selectedColumn = null;
+}
 let dailyView = false;
 let taskFilter = "all";
 function canFlip(direction, fromWeek = week) {
@@ -2155,6 +2158,11 @@ function timetableExamEntry() {
 
 function schedule() {
   if (!usePersonal) return title("课表", "", timetableExamEntry()) + '<div class="empty data-empty"><p>暂无课表</p></div>';
+  const currentTerm = termStart(zhDate());
+  const cachedTerm = personal.startOfTerm || termStart(zhDate(new Date(personal.importDate)));
+  if (currentTerm && currentTerm !== cachedTerm) {
+    return title("课表", "", timetableExamEntry()) + '<div class="empty data-empty"><p>本机没有本学期课表</p></div>';
+  }
   const grid = scheduleGrid(week, selectedColumn);
   return `<section class="timetable">${scheduleToolbar(week, grid.date)}
     ${swipeViewport(grid.html, false, " tt-week-viewport")}</section>`;
@@ -2225,7 +2233,9 @@ function scheduleGrid(targetWeek, targetColumn) {
     <div class="tt-scroll" tabindex="0" aria-label="课表"><div class="tt-body" style="--days:${bodyDays.length}">${todayLane}${axis}${cards}</div></div></div>`};
 }
 function scheduleCaption(targetWeek, date) {
-  const source = personal.version === 1 ? "" : Math.min(...personal.covered) + "–" + Math.max(...personal.covered) + " 周";
+  const covered = personal.version === 1 ? targetWeek === personal.week : personal.covered.includes(targetWeek);
+  const source = !covered ? "本机没有本周课表"
+    : personal.version === 1 ? "" : Math.min(...personal.covered) + "–" + Math.max(...personal.covered) + " 周";
   const start = date && termStart(date);
   const spring = start && Number(start.slice(5, 7)) < 8;
   const year = start ? Number(start.slice(0, 4)) - (spring ? 1 : 0) : null;
@@ -2564,6 +2574,10 @@ function got(name, refreshOnArrival = true) {
     if (name !== "libraryDetail") trackUsage("module", name);
   }
   tab = name;
+  if (name === "grid") {
+    if (!changedPage) cancelPageSwipe();
+    selectCurrentTimetableWeek();
+  }
   if (name === "grid" || name === "exams") refreshRules();
   if (name === "water" && changedPage) water.init();
   if (name === "ujing" && changedPage) ujing.init();
@@ -3329,8 +3343,8 @@ function act(a) {
     return;
   }
   if (a === "this-week") {
-    week = usePersonal ? activePersonalWeek() : semesterWeek(zhDate()) || 1;
-    selectedColumn = null;
+    cancelPageSwipe();
+    selectCurrentTimetableWeek();
     render();
     return;
   }
@@ -3571,7 +3585,6 @@ if (nativeApp && !window.campusPreviewTime && !validSchoolAccount(activeSchoolAc
 }
 applyTheme();
 window.openWidgetPage = page => {
-  if (page === "grid" && usePersonal) { week = activePersonalWeek(); selectedColumn = null; }
   if (page === "grid" || page === "home") got(page);
 };
 saveWidgets();
@@ -3704,6 +3717,11 @@ async function checkLearningOnOpen(bridge, sweepDue, inboxIsDue) {
 function refreshVisibleData() {
   const bridge = window.CampusAccount;
   if (tab === "schoolLogin" || schoolLoginFlow.busy || bridge?.restoringAfterRendererExit?.()) return;
+  if (tab === "grid" && !document.hidden && !$("dialog").open && timetableDay !== zhDate()) {
+    cancelPageSwipe();
+    selectCurrentTimetableWeek();
+    render();
+  }
   if (tab === "home" && !document.hidden && !$("dialog").open) {
     water.refreshToday();
     void ujing.refreshToday();
