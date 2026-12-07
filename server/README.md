@@ -133,7 +133,9 @@ https://cat.example.com/nynu/admin/devices
 
 - 用户可以在 App 里上传照片，进入公审
 - 管理员可在后台提权、查看公审历史、纠错记录和变更记录
-- 猫咪目录来自 App 内置的 seed，服务器只合并已有数据
+- **猫咪名单以服务器 `cats` 表为准**：App 内置的 `cats-data.js` 只是首屏快照，联网后按目录裁剪，服务器上删掉的猫在 App 里也会消失（冷启动不会复活）
+- 改完名单要同步内置快照：`python tools/_sync_seed.py` 会用生产目录重写 `cats-data.js`，再重新打包；否则新装用户会先看到旧名单
+- 新增猫用 `/v1/admin/cat`（`action=create`）或后台；**删除猫目前没有 admin 接口**，直接改库，并同时清理 `cat_photos`、`cat_votes`、公审任务、申诉引用和 `cats/{original,thumb,view,browse}` 下的文件；`catalog_state.revision` 由触发器自增，客户端下次同步就会收到 `removed`
 - 如果要批量导入，使用受 Basic Auth 保护的 `/v1/admin/import` 和 `/v1/admin/preview`
 
 ## 纠错与自动修改

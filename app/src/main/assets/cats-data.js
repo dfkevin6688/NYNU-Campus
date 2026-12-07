@@ -14,10 +14,10 @@ window.CATS_SEED = [
     "name": "齐刘海",
     "aliases": "",
     "shortAlias": "",
-    "status": "campus",
+    "status": "adopted",
     "statusText": "名单图；曾被领养后退回（评论区）",
     "photo": "cats/portraits/齐刘海.jpg",
-    "description": "校园猫档案整理中"
+    "description": "活泼黏人的奶牛猫，逛过校园不少地方，后来常在教学楼和虎仔作伴。下雨懂得找地方躲，顺便好好睡一觉。"
   },
   {
     "id": "cat-003",
@@ -27,7 +27,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/爆米花.jpg",
-    "description": "校园猫档案整理中"
+    "description": "机灵又警觉，见到诱捕笼就知道躲。它已经绝育，对别的小猫很友善，但跟人相处要慢慢来。安静的地方和香罐头最合它心意。"
   },
   {
     "id": "cat-004",
@@ -37,7 +37,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/斜刘海.jpg",
-    "description": "校园猫档案整理中"
+    "description": "包子脸配一撮斜着的刘海，看人的时候眼神总有点可怜巴巴。它是爆米花的孩子，平常安安静静，自带一点小侠客的气质。"
   },
   {
     "id": "cat-005",
@@ -47,7 +47,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养（评论区确认有新家）",
     "photo": "cats/portraits/狗喵.jpg",
-    "description": "校园猫档案整理中"
+    "description": "不怕狗，反倒喜欢跟狗待在一块儿。它好奇心旺，爱尝鲜，也爱肉干和摸背，是只带点大佬气场的小馋猫。"
   },
   {
     "id": "cat-006",
@@ -57,7 +57,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/猫爸.jpg",
-    "description": "校园猫档案整理中"
+    "description": "圆脸狸花，性子温和，以前是好几只小猫的爸爸。听见猫粮袋一响，它常竖着尾巴跑过来。绝育后身板越来越圆，走起路来很有排场。"
   },
   {
     "id": "cat-007",
@@ -67,7 +67,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/虎小帅.jpg",
-    "description": "校园猫档案整理中"
+    "description": "爆米花和猫爸的孩子，长相最随猫爸，嘴筒子尤其像。小时候胆小，后来渐渐放开了些；它和妈妈已经绝育。"
   },
   {
     "id": "cat-008",
@@ -77,7 +77,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/小拽.jpg",
-    "description": "校园猫档案整理中"
+    "description": "圆脸、漂亮眼睛，是同学们心里的男明星。平时最爱睡觉和逗猫棒，遇到不乐意的事会先小声抗议。天一凉，偶尔还会挑个人跳到怀里取暖。"
   },
   {
     "id": "cat-009",
@@ -87,7 +87,7 @@ window.CATS_SEED = [
     "status": "missing",
     "statusText": "失踪；西十二有目击，作者未确认找回",
     "photo": "cats/portraits/乖乖.jpg",
-    "description": "西区乖乖"
+    "description": "粉鼻头，眼线一圈，脸上的花纹格外对称。它爱跟怂包一起出门，愿意陪人玩，也能跳得很高。只是心情说变就变，还是让它自己来贴贴吧。"
   },
   {
     "id": "cat-010",
@@ -97,7 +97,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养",
     "photo": "cats/portraits/小铃铛.jpg",
-    "description": "校园猫档案整理中"
+    "description": "刚出现时脖子上挂着铃铛，大家就这么叫它。以前看到人就躲，熟悉照顾它的同学后，慢慢愿意留在附近。现在会在廊下晒太阳，见生人仍有点腼腆。"
   },
   {
     "id": "cat-011",
@@ -107,7 +107,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养",
     "photo": "cats/portraits/李白.jpg",
-    "description": "李家三兄弟"
+    "description": "一只胆小却黏人的狸白猫。坐下来等一等，它会慢慢过来蹭腿；有时还会直接躺到路人的鞋上睡觉。"
   },
   {
     "id": "cat-012",
@@ -117,7 +117,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养",
     "photo": "cats/portraits/李牛.jpg",
-    "description": "李家三兄弟"
+    "description": "李家兄弟里的小奶牛，最爱跟着哥哥们讨吃的。小时候胆小，总挨着妈妈；慢慢长大后，也开始愿意亲近人了。"
   },
   {
     "id": "cat-013",
@@ -137,7 +137,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养（念念，浙江）",
     "photo": "cats/portraits/小梨花.jpg",
-    "description": "别名：念念"
+    "description": "小狸花不太敢跟生人打照面，混熟了就会绕着腿走，蹭一蹭手，偶尔抬起爪子像在作揖。看起来腼腆，其实很会撒娇。"
   },
   {
     "id": "cat-015",
@@ -157,7 +157,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/女神.jpg",
-    "description": "校园猫档案整理中"
+    "description": "长毛狸花，一双绿眼睛，毛蓬松得像团云。它很爱干净，常给自己梳理毛发。至少在 2020 年，就有人在校园里拍过它。"
   },
   {
     "id": "cat-017",
@@ -167,7 +167,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/小宝.jpg",
-    "description": "校园猫档案整理中"
+    "description": "蓝眼睛、大尾巴的长毛小公主。小宝有点怕生，看到吃的却会悄悄跟上来。它喜欢被梳毛，走起路来那条蓬松尾巴常常竖得老高。"
   },
   {
     "id": "cat-018",
@@ -177,7 +177,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/橘白.jpg",
-    "description": "校园猫档案整理中"
+    "description": "校园干饭选手，开饭总抢在前头。毛软，身子圆，不太会爬树，却很会躺地上打滚。它往那儿一躺，就很难不多看两眼。"
   },
   {
     "id": "cat-019",
@@ -187,7 +187,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/橘尾巴.jpg",
-    "description": "别名：猪尾巴"
+    "description": "橘白身子拖着一条长长的全橘色尾巴，名字就这么来的。它爱懒洋洋地晒太阳。曾因口腔发炎吃不下东西，也有同学轮流照顾它。"
   },
   {
     "id": "cat-020",
@@ -197,7 +197,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图；有“橘长回归”记录",
     "photo": "cats/portraits/橘长.jpg",
-    "description": "校园猫档案整理中"
+    "description": "一只结结实实的橘白猫。眼神傲娇得像个小大佬，实际上是一团软乎乎的胖橘白。"
   },
   {
     "id": "cat-021",
@@ -217,7 +217,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图；曾被领养后退回",
     "photo": "cats/portraits/麻薯.jpg",
-    "description": "校园猫档案整理中"
+    "description": "浅橘色长毛，像掺了奶的橘色。性子温温吞吞，太阳一出来，就喜欢找个地方团着，远看像块蓬松的麻薯。"
   },
   {
     "id": "cat-023",
@@ -227,7 +227,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/大橘.jpg",
-    "description": "校园猫档案整理中"
+    "description": "全校年纪最大的流浪猫。常年受口炎折磨，还失去了一只眼睛，但依旧硬朗从容，是校园里的「老大哥」，和女神是要好的朋友。"
   },
   {
     "id": "cat-024",
@@ -247,7 +247,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "在校",
     "photo": "cats/portraits/裤衩.jpg",
-    "description": "大名：小八；外号：裤头"
+    "description": "又叫小八，额头上的花纹像条小裤衩。跑酷、爬树都在行，玩累了也会往人怀里一躺。运动量大，饭量自然不小。"
   },
   {
     "id": "cat-026",
@@ -267,7 +267,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/小白.jpg",
-    "description": "校园猫档案整理中"
+    "description": "雪白的毛、金色的眼睛，圆乎乎的一团。小白很馋，有吃的就愿意跟着人走；唯独很抗拒喂药，看似软乎乎，脾气还真不小。"
   },
   {
     "id": "cat-028",
@@ -277,7 +277,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/灵感菇.jpg",
-    "description": "校园猫档案整理中"
+    "description": "在校园生活了多年的中长毛三花，性子好，抱起来软软的。内向的麻薯经常有它陪着。"
   },
   {
     "id": "cat-029",
@@ -287,7 +287,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养",
     "photo": "cats/portraits/面包.jpg",
-    "description": "小面包"
+    "description": "一只长胡须的橘猫。很多人赶早八时，它已经在教学楼外活动了。就算只见过一面，面包也喜欢凑上去蹭一蹭。"
   },
   {
     "id": "cat-030",
@@ -353,11 +353,11 @@ window.CATS_SEED = [
     "id": "cat-036",
     "name": "大宝",
     "aliases": "领养后新名：常桓",
-    "shortAlias": "领养后新名：常桓",
+    "shortAlias": "常桓",
     "status": "adopted",
     "statusText": "已领养（新名常桓）",
     "photo": "cats/portraits/大宝.jpg",
-    "description": "领养后新名：常桓"
+    "description": ""
   },
   {
     "id": "cat-037",
@@ -377,7 +377,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养，洛杉矶",
     "photo": "cats/portraits/斑斑.jpg",
-    "description": "斑姐"
+    "description": ""
   },
   {
     "id": "cat-039",
@@ -393,21 +393,11 @@ window.CATS_SEED = [
     "id": "cat-040",
     "name": "虎妈",
     "aliases": "中二彩狸虎妈",
-    "shortAlias": "中二彩狸虎妈",
+    "shortAlias": "",
     "status": "campus",
     "statusText": "名单图（2025-11-22）/视频",
     "photo": "cats/portraits/虎妈.jpg",
-    "description": "中二彩狸虎妈"
-  },
-  {
-    "id": "cat-041",
-    "name": "中区女神",
-    "aliases": "视频字幕，可能与「女神」重复",
-    "shortAlias": "",
-    "status": "campus",
-    "statusText": "补充（视频/后续作品）",
-    "photo": "",
-    "description": "视频字幕，可能与「女神」重复"
+    "description": ""
   },
   {
     "id": "cat-042",
@@ -417,17 +407,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "补充（视频/后续作品）",
     "photo": "",
-    "description": "别名：009"
-  },
-  {
-    "id": "cat-043",
-    "name": "拽神",
-    "aliases": "别称：丑橘（描述）",
-    "shortAlias": "丑橘（描述）",
-    "status": "campus",
-    "statusText": "补充（视频/后续作品）",
-    "photo": "",
-    "description": "别称：丑橘（描述）"
+    "description": ""
   },
   {
     "id": "cat-044",
@@ -437,7 +417,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "在校",
     "photo": "",
-    "description": "小脑虎；评论昵称：虎建国（待确认）"
+    "description": "自己跑进学校的流浪猫。刚来的时候连猫粮都不太会吃，后来赖着不走，吃成了干饭小能手——每次都要把肚皮撑圆，吃饱了还会再塞几口，大概流浪时把「囤粮」刻进了骨子里。"
   },
   {
     "id": "cat-045",
@@ -447,7 +427,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "补充（视频/后续作品）",
     "photo": "",
-    "description": "西区小米饭"
+    "description": ""
   },
   {
     "id": "cat-046",
@@ -457,7 +437,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养（评论区确认有家了）",
     "photo": "",
-    "description": "别名：小卷"
+    "description": ""
   },
   {
     "id": "cat-047",
@@ -467,7 +447,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养",
     "photo": "",
-    "description": "李家三兄弟"
+    "description": "一只标准狸花。那时常在小门口等同学，下雨也照样出现，高兴起来会在水泥地上踩奶。"
   },
   {
     "id": "cat-048",
@@ -477,37 +457,7 @@ window.CATS_SEED = [
     "status": "adopted",
     "statusText": "已领养",
     "photo": "",
-    "description": "小彩狸多多"
-  },
-  {
-    "id": "cat-049",
-    "name": "念念",
-    "aliases": "东五小梨花，已领养，浙江",
-    "shortAlias": "东五小梨花，已领养，浙江",
-    "status": "adopted",
-    "statusText": "补充（视频/后续作品）",
-    "photo": "",
-    "description": "东五小梨花，已领养，浙江"
-  },
-  {
-    "id": "cat-050",
-    "name": "年年",
-    "aliases": "",
-    "shortAlias": "",
-    "status": "adopted",
-    "statusText": "已领养",
-    "photo": "",
-    "description": "校园猫档案整理中"
-  },
-  {
-    "id": "cat-051",
-    "name": "牛奶",
-    "aliases": "",
-    "shortAlias": "",
-    "status": "adopted",
-    "statusText": "已领养（摄影赛）",
-    "photo": "",
-    "description": "校园猫档案整理中"
+    "description": ""
   },
   {
     "id": "cat-052",
@@ -517,67 +467,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "补充（视频/后续作品）",
     "photo": "",
-    "description": "评论区称图中可能为猫爸，待确认"
-  },
-  {
-    "id": "cat-053",
-    "name": "巨蛋",
-    "aliases": "失踪已久",
-    "shortAlias": "失踪已久",
-    "status": "missing",
-    "statusText": "补充（视频/后续作品）",
-    "photo": "",
-    "description": "失踪已久"
-  },
-  {
-    "id": "cat-054",
-    "name": "暖橘",
-    "aliases": "逸夫楼橘猫，眼圆像小葡萄",
-    "shortAlias": "逸夫楼橘猫，眼圆像小葡萄",
-    "status": "missing",
-    "statusText": "失踪/待确认",
-    "photo": "",
-    "description": "逸夫楼橘猫，眼圆像小葡萄"
-  },
-  {
-    "id": "cat-055",
-    "name": "跳跳",
-    "aliases": "评论拿来和虎头比较",
-    "shortAlias": "",
-    "status": "campus",
-    "statusText": "待确认",
-    "photo": "",
-    "description": "评论拿来和虎头比较"
-  },
-  {
-    "id": "cat-056",
-    "name": "贝贝",
-    "aliases": "裤衩评论区提到的猫",
-    "shortAlias": "",
-    "status": "campus",
-    "statusText": "待确认",
-    "photo": "",
-    "description": "裤衩评论区提到的猫"
-  },
-  {
-    "id": "cat-057",
-    "name": "一菲",
-    "aliases": "张一菲；别名胡一菲（待确认）",
-    "shortAlias": "张一菲",
-    "status": "adopted",
-    "statusText": "已领养，上海",
-    "photo": "",
-    "description": "张一菲；别名胡一菲（待确认）"
-  },
-  {
-    "id": "cat-058",
-    "name": "大利",
-    "aliases": "评论称快长成小梨花的模样",
-    "shortAlias": "",
-    "status": "campus",
-    "statusText": "待确认",
-    "photo": "",
-    "description": "评论称快长成小梨花的模样"
+    "description": ""
   },
   {
     "id": "cat-059",
@@ -597,17 +487,7 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "待确认",
     "photo": "",
-    "description": "评论“圣火是你咪”"
-  },
-  {
-    "id": "cat-061",
-    "name": "大吉",
-    "aliases": "与大吉大利中的另一只",
-    "shortAlias": "与大吉大利中的另一只",
-    "status": "campus",
-    "statusText": "在校",
-    "photo": "",
-    "description": "与大吉大利中的另一只"
+    "description": ""
   },
   {
     "id": "cat-062",
@@ -617,27 +497,17 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "在校",
     "photo": "",
-    "description": "评论称快长成小梨花的模样"
-  },
-  {
-    "id": "cat-063",
-    "name": "龙傲天",
-    "aliases": "小拽带进学校的猫",
-    "shortAlias": "小拽带进学校的猫",
-    "status": "campus",
-    "statusText": "在校",
-    "photo": "",
-    "description": "小拽带进学校的猫"
+    "description": ""
   },
   {
     "id": "cat-064",
     "name": "奥利奥",
     "aliases": "东区，梨花诗附近",
-    "shortAlias": "东区，梨花诗附近",
+    "shortAlias": "",
     "status": "campus",
     "statusText": "在校",
     "photo": "",
-    "description": "东区，梨花诗附近"
+    "description": ""
   },
   {
     "id": "cat-065",
@@ -647,76 +517,56 @@ window.CATS_SEED = [
     "status": "campus",
     "statusText": "在校",
     "photo": "",
-    "description": "西区彩狸"
+    "description": ""
   },
   {
     "id": "cat-066",
     "name": "小开门",
     "aliases": "已领养",
-    "shortAlias": "已领养",
+    "shortAlias": "",
     "status": "adopted",
     "statusText": "已领养",
     "photo": "",
-    "description": "已领养"
-  },
-  {
-    "id": "cat-067",
-    "name": "大开门",
-    "aliases": "小开门相关",
-    "shortAlias": "小开门相关",
-    "status": "campus",
-    "statusText": "待确认",
-    "photo": "",
-    "description": "小开门相关"
-  },
-  {
-    "id": "cat-068",
-    "name": "茉莉",
-    "aliases": "东区长毛橘，已领养",
-    "shortAlias": "东区长毛橘，已领养",
-    "status": "adopted",
-    "statusText": "已领养",
-    "photo": "",
-    "description": "东区长毛橘，已领养"
+    "description": "三花小猫，名字借自网红猫「大开门」，因为长得神似。曾经是校园里的流浪猫，如今已经被领养，圆眼睛、三色毛，抱起来软乎乎的。"
   },
   {
     "id": "cat-069",
     "name": "虎妞",
     "aliases": "虎仔的妹妹，待领养",
-    "shortAlias": "虎仔的妹妹，待领养",
-    "status": "pending",
+    "shortAlias": "",
+    "status": "adopted",
     "statusText": "待领养",
     "photo": "",
-    "description": "虎仔的妹妹，待领养"
+    "description": "正脸像橘白，背面像奶牛，转过身来才知道原来是三花。它常跟在哥哥虎仔后面，爱给自己和哥哥舔毛，见人倒有点害羞。"
   },
   {
     "id": "cat-070",
     "name": "虎仔",
     "aliases": "虎妞的哥哥，待领养",
-    "shortAlias": "虎妞的哥哥，待领养",
-    "status": "pending",
+    "shortAlias": "",
+    "status": "adopted",
     "statusText": "待领养",
     "photo": "",
-    "description": "虎妞的哥哥，待领养"
-  },
-  {
-    "id": "cat-071",
-    "name": "李橘",
-    "aliases": "别名小橘子，已离世",
-    "shortAlias": "别名小橘子，已离世",
-    "status": "deceased",
-    "statusText": "已离世（误食鼠药）",
-    "photo": "",
-    "description": "别名小橘子，已离世"
+    "description": "一只爱吃冻干的橘白，不怎么上相，熟悉它的人却觉得越看越可爱。它常跟妹妹虎妞和齐刘海待在一起。"
   },
   {
     "id": "cat-072",
     "name": "小橘",
     "aliases": "小铃铛身边的小橘猫",
-    "shortAlias": "小铃铛身边的小橘猫",
+    "shortAlias": "",
     "status": "campus",
     "statusText": "待确认",
     "photo": "",
-    "description": "小铃铛身边的小橘猫"
+    "description": ""
+  },
+  {
+    "id": "cat-local-032",
+    "name": "橘太郎",
+    "aliases": "",
+    "shortAlias": "",
+    "status": "campus",
+    "statusText": "",
+    "photo": "",
+    "description": ""
   }
 ];

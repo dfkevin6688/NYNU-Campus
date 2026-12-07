@@ -897,9 +897,24 @@ const dormPower = (() => {
       (rows.length ? '<div class="dorm-options">'+opts(rows,"build")+"</div>" : "<p>该校区暂无楼栋。</p>"), btn("上一步","power-back-area"));
   }
   // Use the room number, not the building prefix; keep nonstandard labels available.
+  // 兼容 A/B 座写法：X08A-01（A 座 1 楼）、X11-101、A101、101、101 室。
+  function roomInfo(title) {
+    const text = String(title || "").normalize("NFKC").trim().toUpperCase();
+    const matched = text.match(/(\d{1,3})(?:\s*[室房])?$/u);
+    if (!matched) return {floor: null, wing: ""};
+    const digits = matched[1];
+    const head = text.slice(0, matched.index);
+    const wingMatched = head.match(/([A-Z])\s*[-‐‑‒–—−]?\s*$/u);
+    const wing = wingMatched ? wingMatched[1] : "";
+    const floor = digits.length >= 3 ? Number(digits[0]) : Number(digits);
+    return {floor: Number.isSafeInteger(floor) && floor > 0 ? floor : null, wing};
+  }
   function roomFloor(title) {
-    const matched = title.normalize("NFKC").trim().match(/(?:^|[-‐‑‒–—−\s])([1-9])\d{2}(?:\s*[室房])?$/u);
-    return matched ? Number(matched[1]) : null;
+    return roomInfo(title).floor;
+  }
+  function floorLabel(floor, wing) {
+    if (floor === null) return "其他房间";
+    return wing ? wing + " 座 " + floor + " 楼" : floor + " 楼";
   }
   function washerLocation() {
     const room = validSchoolAccount(activeSchoolAccount) && getRoom();
@@ -915,14 +930,17 @@ const dormPower = (() => {
     state.floor = null;
     const groups = new Map();
     for (const room of state.rooms) {
-      const floor = roomFloor(room.title);
-      if (!groups.has(floor)) groups.set(floor, []);
-      groups.get(floor).push(room);
+      const {floor, wing} = roomInfo(room.title);
+      const key = (wing || "") + "|" + (floor === null ? "x" : floor);
+      if (!groups.has(key)) groups.set(key, {floor, wing, rooms: []});
+      groups.get(key).rooms.push(room);
     }
-    state.floors = [...groups].sort(([a],[b]) => (a ?? Infinity) - (b ?? Infinity))
-      .map(([floor,rooms],index) => {
-        const label = floor === null ? "其他房间" : floor+" 楼";
-        return {index,floor,rooms,label,title:label+" · "+rooms.length+" 间"};
+    state.floors = [...groups.values()]
+      .sort((a, b) => ((a.wing || "").localeCompare(b.wing || "")) || ((a.floor ?? Infinity) - (b.floor ?? Infinity)))
+      .map((group, index) => {
+        const label = floorLabel(group.floor, group.wing);
+        group.rooms.sort((a, b) => String(a.title).localeCompare(String(b.title), "zh-Hans-CN", {numeric: true}));
+        return {index, floor: group.floor, wing: group.wing, rooms: group.rooms, label, title: label + " · " + group.rooms.length + " 间"};
       });
     show(state, "选择楼层", "<p>"+esc(state.area.title+" · "+state.build.title)+"</p>" +
       (state.floors.length ? '<div class="dorm-options">'+opts(state.floors,"floor")+"</div>" : "<p>该楼栋暂无房间。</p>"),

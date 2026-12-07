@@ -1,7 +1,6 @@
 "use strict";
 (function () {
   const seed = Array.isArray(window.CATS_SEED) ? window.CATS_SEED : [];
-  const bundledCats = seed.map((cat) => ({...cat}));
   const state = {
     filter: "campus",
     query: "",
@@ -45,6 +44,7 @@
     catalogVersion: "",
     catalogAt: 0,
     catalogCleared: false,
+    localCreated: new Map(),
     cacheClearing: false,
     cacheGeneration: 0,
     savingPhoto: false,
@@ -217,6 +217,7 @@
     if (!Array.isArray(cats)) return;
     for (const item of cats) {
       if (!item?.cat_id || String(item.cat_id).startsWith("cat-multi")) continue;
+      state.localCreated.delete(item.cat_id);
       let local = seed.find((cat) => cat.id === item.cat_id);
       if (!local) {
         local = {
@@ -235,6 +236,30 @@
     }
     clearCatPageCache();
     primeCatImages();
+  }
+  // 服务器是猫名单的唯一来源：内置 seed 只提供海报和别名，服务器没有的猫就不显示。
+  function pruneSeedToServer(ids, {keepLocal = false} = {}) {
+    if (!ids || !ids.size) return 0;
+    let dropped = 0;
+    for (let index = seed.length - 1; index >= 0; index -= 1) {
+      const id = seed[index]?.id;
+      if (!id || ids.has(id)) continue;
+      if (keepLocal && (Date.now() - (state.localCreated.get(id) ?? 0) < 120000)) continue;
+      seed.splice(index, 1);
+      dropped += 1;
+    }
+    if (dropped) {
+      clearCatPageCache();
+      primeCatImages();
+    }
+    return dropped;
+  }
+  function catalogIds(cats) {
+    const ids = new Set();
+    for (const item of cats || []) {
+      if (item?.cat_id && !String(item.cat_id).startsWith("cat-multi")) ids.add(item.cat_id);
+    }
+    return ids;
   }
   let galleryConnection;
   function galleryDb() {
@@ -397,6 +422,7 @@
         state.catalogVersion = cached.version || "";
         state.catalogItems = new Map(cached.cats.map((cat) => [cat.cat_id, cat]));
         applyCatalog(cached.cats);
+        pruneSeedToServer(catalogIds(cached.cats), {keepLocal: true});
         if (tab === "cats" && state.mode === "list" && !state.open) render();
       }
       await registerDevice();
@@ -431,15 +457,12 @@
       for (const id of removed) {
         items.delete(id);
         const index = seed.findIndex((cat) => cat.id === id);
-        const bundled = bundledCats.find((cat) => cat.id === id);
-        if (index >= 0 && bundled) {
-          seed[index] = {...bundled, serverPhotoCount: 0, serverPhotoRevision: ""};
-        } else if (index >= 0) {
-          seed.splice(index, 1);
-        }
+        if (index >= 0) seed.splice(index, 1);
       }
       state.catalogItems = items;
       applyCatalog(changed);
+      // 全量目录到手时按服务器名单裁一次 seed；增量只处理 removed。
+      if (!checking) pruneSeedToServer(catalogIds(reply.cats), {keepLocal: true});
       const versionChanged = state.catalogVersion !== reply.version;
       state.catalogVersion = reply.version || "";
       if (!checking || versionChanged || changed.length || removed.length) {
@@ -1041,6 +1064,12 @@
     if (state.mode === "about") return aboutPage();
     if (state.mode === "mine") return minePage();
     if (!state.open) return listPage();
+    if (!seed.some((cat) => cat.id === state.open)) {
+      // 正在看的猫被服务器删掉了，退回列表
+      state.open = "";
+      state.gallery = {};
+      return listPage();
+    }
     queueMicrotask(observeGalleryEnd);
     return detailPage();
   }
@@ -1572,6 +1601,7 @@
       if (!reply?.cat_id) throw new Error("创建失败");
       const cat = {id: reply.cat_id, name: reply.name, aliases: "", shortAlias: "",
         status: reply.status, statusText: "", photo: "", description: reply.note || ""};
+      state.localCreated.set(cat.id, Date.now());
       seed.push(cat);
       clearCatPageCache();
       primeCatImages();
