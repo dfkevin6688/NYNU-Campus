@@ -163,7 +163,7 @@ cat_id / field / old_value / new_value / source / actor / created_at
 ├── update.json
 └── cats/
     ├── original/     原图，唯一长期保留的母版
-    ├── thumb/        600 方形缩略图
+    ├── thumb/        300×300 方形缩略图
     ├── browse/       1080 WebP 浏览图
     ├── view/         360 WebP 首帧/网格图
     ├── covers/       猫咪封面（WebP 派生）
