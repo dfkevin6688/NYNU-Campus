@@ -2494,6 +2494,9 @@ body.card-dragging { overflow:hidden; overscroll-behavior:none; }
 /* 咪咪分类页：空分类也要保留可滑动区域，相邻页按自身内容高度展开。 */
 .cat-swipe .swipe-current, .cat-swipe .swipe-adjacent { min-height: 52dvh; }
 .cat-swipe .swipe-adjacent { overflow: visible; bottom: auto; }
+/* 相邻页可能比当前页长（例如从「全部」滑到「失踪」），不裁掉会把文档撑高，
+   导致短分类也能一直往下滚；这里按视口高度裁掉纵向溢出。 */
+.cat-swipe.swipe-viewport { overflow-y: clip; }
 
 /* 公审页重排 */
 .cat-review-card { gap: 14px; padding: 16px; border-radius: 22px; }
