@@ -322,7 +322,6 @@ button{background:var(--brand);color:white}
 .footnote{margin:7px 0 16px}
 .panels{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .wide{grid-column:1/-1}
-.suggestions td:last-child{white-space:pre-wrap;overflow-wrap:anywhere;min-width:14rem}
 .table-scroll{overflow:auto;max-width:100%}
 table{border-collapse:collapse;width:100%;text-align:left;font-variant-numeric:tabular-nums}
 th,td{padding:9px 6px;border-bottom:1px solid var(--line)}
@@ -359,11 +358,123 @@ progress::-moz-progress-bar{background:#6b92d1;border-radius:10px}
 .badge.approved{background:#e8f5eb;color:#24713b}
 @media(max-width:680px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.panels{grid-template-columns:minmax(0,1fr)}.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters button{grid-column:1/-1}.card,.metric{padding:13px}}
 @media(max-width:350px){.filters{grid-template-columns:minmax(0,1fr)}}
+
+:root{--ink:#1b2941;--muted:#526078;--line:#e1e7f0;--brand:#254c96;--wash:#edf3ff}
+body{background:#f4f6fa}
+.admin-frame{width:min(1440px,100%);margin:auto;display:grid;grid-template-columns:208px minmax(0,1fr);align-items:start}
+.shell{width:100%;padding:28px clamp(16px,3vw,36px) 40px}
+.sidebar{padding:26px 14px 20px 20px;position:sticky;top:0}
+.brand-lockup{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);font-weight:800;margin:0 0 25px;padding:0 5px;line-height:1.2}
+.brand-lockup small{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-top:5px}
+.brand-mark{inline-size:37px;block-size:37px;border-radius:11px;background:#244988;color:white;display:grid;place-items:center;font-size:17px}
+.nav-group{display:grid;gap:3px;margin-top:13px}
+.nav-group h2{font-size:11px;color:var(--muted);letter-spacing:.08em;margin:0 0 4px;padding:0 9px}
+.nav-link{color:var(--ink);text-decoration:none;border-radius:9px;display:flex;align-items:center;min-height:38px;padding:5px 9px;font-size:14px}
+.nav-link:hover{background:#e9eef7}.nav-link[aria-current=page]{color:var(--brand);background:#e7eeff;font-weight:750}
+.mast{margin-bottom:18px}.eyebrow{font-size:11px;letter-spacing:.1em}
+.card,.metric{border-radius:14px;box-shadow:0 2px 6px #20365907}
+.queue{margin-bottom:20px}.queue h2{margin-bottom:3px}
+.queue-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:12px}
+.queue-link{display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;padding:10px 12px;min-height:52px;border:1px solid var(--line);border-radius:10px;background:#fafbfe;color:var(--ink);font-size:14px;font-weight:700;text-decoration:none}
+.queue-link:hover{background:var(--wash);border-color:#bfd1f2}.queue-link span{font-size:12px;color:var(--muted);font-weight:600}
+.queue-link b{min-width:27px;text-align:center;border-radius:8px;padding:2px 6px;background:#eef1f6;color:#495a71;font-size:15px;font-variant-numeric:tabular-nums}
+.queue-link b.has-work{background:#fff0d8;color:#8b4b05}
+.stats-head{margin-bottom:10px}.stats-head h2{margin:0}
+.filters{grid-template-columns:repeat(2,minmax(0,1fr)) auto;margin-bottom:12px}
+.metric{padding:14px}.metric dd{margin-top:5px}.metric:first-child{background:#eef4ff}
+section.card h2{margin-bottom:6px}section.card .sub{margin:4px 0 12px}
+.table-scroll:focus-visible{outline-offset:0}.table-scroll table{min-width:100%}
+th,td{padding:10px 9px;text-align:left!important;vertical-align:top}
+tbody tr:nth-child(even){background:#fafbfe}.actions{flex-wrap:wrap}
+/* Feedback is a list so long content cannot squeeze metadata into narrow columns. */
+.feedback-list{list-style:none;margin:0;padding:0}
+.feedback-entry{display:grid;grid-template-columns:minmax(11rem,auto) auto minmax(0,1fr);align-items:baseline;gap:8px 14px;padding:9px 0;border-top:1px solid var(--line);min-width:0}
+.feedback-entry time{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.feedback-kind{justify-self:start;background:var(--wash);color:var(--brand);border-radius:7px;padding:2px 7px;font-weight:700;font-size:12px;white-space:nowrap}
+.feedback-message{margin:0;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.feedback-list.is-preview .feedback-message{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+@media(max-width:860px){
+.feedback-entry{grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;padding:8px 0}
+.feedback-entry time{font-size:11px}
+.feedback-message{grid-column:1/-1}
+}
+
+.rate-list,.device-list,.module-tree,.module-children{list-style:none;padding:0;margin:0}
+.rate-list,.device-list{display:grid;gap:8px}
+.rate-row,.device-row{display:grid;grid-template-columns:minmax(7em,1.1fr) repeat(2,minmax(0,1fr)) minmax(0,auto);gap:8px 14px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;min-width:0}
+.rate-row strong,.device-code,.rate-percent{white-space:nowrap}
+.rate-row p,.device-row p{margin:0}
+.rate-row p,.device-meta{color:var(--muted);font-size:13px}
+.rate-percent{background:var(--wash);color:var(--brand);padding:3px 7px;border-radius:7px;font-size:12px;justify-self:start;font-weight:700}
+.device-list .device-row{grid-template-columns:minmax(8em,1fr) 1fr 1fr minmax(0,1fr);align-items:start}
+.device-code{font:700 15px/1.4 ui-monospace,monospace}
+.device-meta strong{color:var(--ink)}.device-meta time{white-space:nowrap}
+.device-actions summary{padding:6px 8px;font-size:13px;white-space:nowrap;border:1px solid var(--line);border-radius:8px;background:var(--wash)}
+.device-actions form{display:grid;gap:6px;margin-top:6px}
+.device-actions select{width:100%;min-width:0;min-height:42px;font:inherit;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding-inline:6px}
+.device-actions button:disabled{background:#dde5f1;color:var(--muted);cursor:default}
+.module-tree li{margin:0}
+.module-node{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.module-node>strong{font-variant-numeric:tabular-nums}
+.module-tree>li{border-bottom:1px solid var(--line);padding:6px 0}
+.module-tree details summary{padding:4px 0}
+.module-tree summary .module-node{display:inline-flex;width:calc(100% - 1.4em);vertical-align:middle}
+.module-children{border-left:1px solid #ccd8ec;margin:6px 0 1px 8px;padding-left:13px}
+.module-children .module-node{padding:4px 0}
+.history-table table{min-width:620px}
+.history-table th,.history-table td:first-child,.history-table td:nth-last-child(2){white-space:nowrap}
+.history-table small{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:860px){
+.rate-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 6px;padding:8px 9px}
+.rate-row .rate-percent{grid-column:2;grid-row:1;justify-self:end}.rate-row p{font-size:12px}
+.device-list .device-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 8px;padding:8px 9px}
+.device-ident{grid-column:1;grid-row:1}.device-actions{grid-column:2;grid-row:1;justify-self:end;width:min(100%,10rem)}
+.device-actions form{min-width:0}.device-actions select{font-size:12px}
+.device-meta time{display:block;font-size:11px}
+}
+
+.device-search{display:grid;grid-template-columns:minmax(0,22rem) auto auto;align-items:end;justify-content:start;gap:8px;margin:0 0 12px}
+.device-search input{width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:white;color:var(--ink);padding:7px 9px}
+@media(max-width:520px){.device-search{grid-template-columns:repeat(2,minmax(0,1fr))}.device-search label{grid-column:1/-1}}
+.device-list>[hidden]{display:none}
+
+.compare-panel{margin:10px 0 14px}
+.compare-panel h3{margin:0;font-size:14px}
+.compare-period{color:var(--muted);margin:4px 0 8px;font-size:12px;overflow-wrap:anywhere}
+.compare-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0}
+.compare-card{padding:9px 10px;border-radius:9px;background:#f6f8fc;border:1px solid var(--line);min-width:0}
+.compare-card dt,.compare-old{color:var(--muted);font-size:12px}
+.compare-card dd{margin:3px 0 0;font-size:13px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.compare-number{font-size:19px;display:inline-block;margin-right:3px}
+.compare-tag{display:inline-block;font-weight:700;font-size:12px;color:var(--muted)}
+.compare-up{color:#14613e}.compare-down{color:#9e392e}
+.chart-scroll{overflow-x:auto;max-width:100%;margin:12px 0 8px}
+.chart-grid{height:126px;min-width:100%;display:flex;align-items:end;gap:3px;padding:0 2px;border-bottom:1px solid #c3d3ec;background:repeating-linear-gradient(to top,transparent 0 calc(25% - 1px),#eaf0f8 calc(25% - 1px) 25%)}
+.chart-bar{flex:1 0 1px;height:var(--bar);background:#5478c3;border-radius:4px 4px 0 0}
+.chart-axis{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:12px;margin:7px 0 12px}
+details summary{cursor:pointer;color:var(--brand);font-weight:700;padding:8px 0}
+.rank{margin-top:12px}.section-head{align-items:center}
+@media(max-width:900px){.admin-frame{grid-template-columns:174px minmax(0,1fr)}.sidebar{padding-left:10px}.shell{padding-inline:16px}}
+@media(max-width:720px){.admin-frame{display:block}.sidebar{position:static;padding:13px 14px 8px;background:white;border-bottom:1px solid var(--line)}
+.brand-lockup{margin:0 0 8px;padding:0}.brand-lockup small{display:none}.brand-mark{width:30px;height:30px;border-radius:9px}
+.admin-nav{display:flex;flex-wrap:wrap;gap:3px 5px;padding:3px 3px 6px}.nav-group{display:contents}
+.nav-group h2{display:none}.nav-link{font-size:13px;min-height:34px;padding-inline:8px;white-space:nowrap}.shell{padding:16px 12px 24px}
+.filters{grid-template-columns:repeat(2,minmax(0,1fr))}.filters button{grid-column:1/-1}
+.queue-grid{gap:6px}.queue-link{font-size:12px;gap:4px;padding-inline:7px}.queue-link b{font-size:13px;min-width:20px;padding-inline:4px}}
+@media(max-width:350px){.queue-grid,.filters{grid-template-columns:minmax(0,1fr)}}
 """
 MODULE_LABELS = {"home": "今天", "grid": "课表", "tasks": "待办",
                  "profile": "我的", "grades": "成绩", "exams": "考试", "power": "宿舍电量",
                  "library": "图书馆", "water": "喝水", "ujing": "洗衣",
                  "trajectory": "行为轨迹", "curriculum": "培养规划"}
+# Group by the primary entry shown in the Android UI, not by a session's navigation path.
+MODULE_TREE = (
+    ("home", (("power", ()), ("water", ()), ("ujing", ()), ("library", ()),
+              ("grades", ()), ("trajectory", ()), ("curriculum", ()))),
+    ("grid", (("exams", ()),)),
+    ("tasks", ()), ("cats", ()), ("profile", ()),
+)
+MODULE_LABELS["cats"] = "咪咪档案"
 ENDPOINT_LABELS = {"account": "教务账号", "grades": "成绩",
                    "chaoxing": "学习通", "school-cookie": "教务会话",
                    "learning-cookie": "学习通会话"}
@@ -418,15 +529,35 @@ def cancel_suggestion(db, data):
     return {"accepted": True}
 
 
+ADMIN_NAV = (
+    ("数据", (("", "使用概览"),)),
+    ("运营", (("feedback", "进度反馈"), ("courses", "课程反馈与规则"),
+              ("devices", "设备与权限"))),
+    ("咪咪档案", (("reviews", "公审历史"), ("appeals", "纠错记录"),
+                  ("changes", "变更记录"))),
+)
+
+
 def admin_document(title, subtitle, body, *, back=False):
-    action = '<a class="button top-action" href="../admin">← 返回概览</a>' if back else ""
+    root = "../admin" if back else "admin"
+    groups = []
+    for group, entries in ADMIN_NAV:
+        links = []
+        for route, label in entries:
+            href = f"{root}/{route}" if route else root
+            current = ' aria-current="page"' if label == title else ""
+            links.append(f'<a class="nav-link" href="{href}"{current}>{escape(label)}</a>')
+        groups.append(f'<div class="nav-group"><h2>{escape(group)}</h2>{"".join(links)}</div>')
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)} · 南师一览管理</title><style>{ADMIN_CSS}</style></head><body>
-<main class="shell">
-<header class="mast"><div><p class="eyebrow">南师一览 · 管理后台</p><h1>{escape(title)}</h1>
-<p class="sub">{escape(subtitle)}</p></div>{action}</header>
-{body}</main></body></html>"""
+<div class="admin-frame"><aside class="sidebar">
+<a class="brand-lockup" href="{root}"><span class="brand-mark" aria-hidden="true">南</span>
+<span>南师一览<small>管理后台</small></span></a>
+<nav class="admin-nav" aria-label="管理页面">{"".join(groups)}</nav></aside>
+<main class="shell"><header class="mast"><div><p class="eyebrow">管理工作台</p>
+<h1>{escape(title)}</h1><p class="sub">{escape(subtitle)}</p></div></header>
+{body}</main></div></body></html>"""
 
 
 def section_head(title, subtitle, href, label):
@@ -457,6 +588,19 @@ def course_list(pending, rules):
     return f'<div class="course-list">{"".join(items)}</div>' if items else '<p class="empty">暂无课程反馈或规则</p>'
 
 
+def feedback_list(rows, *, preview=False):
+    entries = "".join(
+        f'<li class="feedback-entry"><time>{escape(received)}</time>'
+        f'<span class="feedback-kind">{escape(category)}</span>'
+        f'<p class="feedback-message">{escape(message)}</p></li>'
+        for received, category, message in rows
+    )
+    if not entries:
+        return '<p class="empty">暂无反馈</p>'
+    mode = " is-preview" if preview else ""
+    return f'<ul class="feedback-list{mode}" aria-label="应用功能反馈">{entries}</ul>'
+
+
 def feedback_page(db, category=""):
     category = category if category in SUGGESTION_TYPES else ""
     if category:
@@ -473,9 +617,9 @@ def feedback_page(db, category=""):
     for key, label in SUGGESTION_TYPES.items():
         active = " active" if key == category else ""
         chips.append(f'<a class="chip{active}" href="?category={key}">{escape(label)}</a>')
-    body = (f'<section class="card wide"><div class="chips">{"".join(chips)}</div>'
+    body = (f'<section class="card wide suggestions"><div class="chips">{"".join(chips)}</div>'
             f'<p class="sub">共 {total} 条 · 最多显示最近 500 条 · 北京时间</p>'
-            f'{table(("收到时间", "分类", "内容"), rows, label="应用功能反馈")}</section>')
+            f'{feedback_list(rows)}</section>')
     return admin_document("进度反馈", "按分类查看用户提交的功能建议和问题", body, back=True)
 
 
@@ -487,31 +631,70 @@ def courses_page(db):
     return admin_document("课程反馈与规则", "审核待处理反馈，并查看已通过的课程考核方式", body, back=True)
 
 
-def devices_page(db, message=""):
-    rows = db.execute("SELECT device_code,role,status,first_seen,last_seen "
-                      "FROM devices ORDER BY last_seen DESC LIMIT 500").fetchall()
-    admins = db.execute("SELECT COUNT(*) FROM devices WHERE role='admin' AND status='active'").fetchone()[0]
-    items = []
+DEVICE_ACTIONS = (("admin", "设为管理员"), ("user", "设为普通用户"),
+                  ("ban", "封禁设备"), ("unban", "解封设备"))
+DEVICE_ROLES = {"admin": "管理员", "reviewer": "审核员", "user": "普通用户"}
+
+
+def normalize_device_search(query):
+    # Device codes are public identifiers within this authenticated UI, not login names.
+    if not query or not query.strip():
+        return ""
+    value = query.strip().replace("-", "").replace(" ", "")
+    return value.upper() if re.fullmatch(r"[A-Za-z0-9]{1,6}", value) else None
+
+
+def device_search_form(query=""):
+    return f"""<form class="device-search" method="get" action="devices" role="search" aria-label="搜索设备">
+<label>搜索设备码<input type="search" name="q" value="{escape(query)}" placeholder="例如 ABC-234 或 ABC"
+maxlength="24" autocomplete="off" spellcheck="false"></label>
+<button type="submit">搜索</button><a class="button" href="devices">清除</a></form>"""
+
+
+def devices_list(rows, query=""):
+    options = "".join(f'<option value="{value}">{label}</option>' for value, label in DEVICE_ACTIONS)
+    cards = []
     for code, role, status, first_seen, last_seen in rows:
-        badge = "admin" if role == "admin" else ("banned" if status != "active" else "user")
-        items.append(f"""<tr>
-<td><strong>{escape(code)}</strong><br><small>{escape(role)} · {escape(status)}</small></td>
-<td>{escape((first_seen or "")[:19].replace("T", " "))}</td>
-<td>{escape((last_seen or "")[:19].replace("T", " "))}</td>
-<td><form method="post" action="../admin/device" class="actions">
-<input type="hidden" name="code" value="{escape(code)}">
-<button name="action" value="admin">admin</button>
-<button class="quiet" name="action" value="reviewer">reviewer</button>
-<button class="quiet" name="action" value="user">user</button>
-<button class="quiet" name="action" value="ban">封禁</button>
-<button class="quiet" name="action" value="unban">解封</button>
-</form></td></tr>""")
+        role_label = DEVICE_ROLES.get(role, role)
+        status_label = "正常" if status == "active" else "已封禁" if status == "blocked" else status
+        cards.append(f"""<li class="device-row">
+<div class="device-ident"><strong class="device-code">{escape(code)}</strong>
+<p class="device-meta">{escape(role_label)} · {escape(status_label)}</p></div>
+<p class="device-meta"><strong>首次出现</strong> <time>{escape((first_seen or "—")[:16].replace("T", " "))}</time></p>
+<p class="device-meta"><strong>最近出现</strong> <time>{escape((last_seen or "—")[:16].replace("T", " "))}</time></p>
+<details class="device-actions"><summary>设备操作</summary>
+<form method="post" action="../admin/device"><input type="hidden" name="code" value="{escape(code)}">
+<input type="hidden" name="q" value="{escape(query)}">
+<label>选择操作<select name="action" required><option value="" selected disabled>请选择</option>{options}</select></label>
+<button type="submit">确认执行</button></form></details></li>""")
+    return f'<ul class="device-list">{"".join(cards)}</ul>' if cards else '<p class="empty">暂无设备</p>'
+
+
+def devices_page(db, message="", query=""):
+    query = query.strip()[:24]
+    token = normalize_device_search(query)
+    columns = "SELECT device_code,role,status,first_seen,last_seen FROM devices"
+    ordering = " ORDER BY last_seen DESC,device_code LIMIT 500"
+    admins = db.execute("SELECT COUNT(*) FROM devices WHERE role='admin' AND status='active'").fetchone()[0]
+    if token is None:
+        caption = "请输入 1 至 6 位字母或数字，可以带连字符。"
+        listing = '<p class="empty">设备码格式不正确</p>'
+    elif token:
+        where = " WHERE replace(device_code, '-', '') LIKE ?"
+        params = (f"%{token}%",)
+        total = db.execute("SELECT COUNT(*) FROM devices" + where, params).fetchone()[0]
+        rows = db.execute(columns + where + ordering, params).fetchall()
+        caption = f"找到 {total:,} 台设备" + (" · 仅显示最近 500 台" if total > 500 else "")
+        listing = devices_list(rows, token) if rows else '<p class="empty">没有匹配的设备</p>'
+    else:
+        rows = db.execute(columns + ordering).fetchall()
+        caption = f"显示最近 {len(rows)} 台设备 · 当前启用 {admins} 台管理员设备 · 最多显示 500 台"
+        listing = devices_list(rows)
     notice = f'<p class="sub">{escape(message)}</p>' if message else ""
-    body = f"""<section class="card wide"><p class="sub">共 {len(rows)} 台设备 · 当前 admin {admins} 台 · 最近 500 台</p>
-    {notice}<div class="table-scroll"><table><thead><tr><th>设备码</th><th>首次出现</th><th>最近出现</th><th>操作</th></tr></thead>
-    <tbody>{''.join(items) or '<tr><td colspan="4">暂无设备</td></tr>'}</tbody></table></div>
-    <p class="footnote">提权只在这里操作，App 端没有自助提权入口。admin 可以删除照片；reviewer 可以参与管理。</p></section>"""
-    return admin_document("设备与权限", "查看设备码、提升管理员、封禁异常设备。", body, back=True)
+    body = f"""<section class="card wide devices-panel">
+{device_search_form(query)}<p class="sub">{caption}</p>{notice}{listing}
+<p class="sub footnote">请先核对设备码，再选择权限或封禁操作。</p></section>"""
+    return admin_document("设备与权限", "查看设备状态及权限。", body, back=True)
 
 
 def change_device(db, code, action):
@@ -541,12 +724,21 @@ def change_device(db, code, action):
     return True
 
 
-def reviews_page(db):
+def pending_filter(pending_only, pending_label):
+    current = ' class="chip active" aria-current="true"'
+    normal = ' class="chip"'
+    return (f'<nav class="chips" aria-label="按处理状态筛选">'
+            f'<a{normal if pending_only else current} href="?">全部</a>'
+            f'<a{current if pending_only else normal} href="?status=pending">{escape(pending_label)}</a></nav>')
+
+
+def reviews_page(db, pending_only=False):
+    where = " WHERE t.status='pending'" if pending_only else ""
     rows = db.execute(
         "SELECT t.task_id,t.target_type,t.target_id,t.claimed_cat_id,t.status,"
         "t.votes_for,t.votes_against,t.votes_skip,t.quorum,t.created_at,t.decided_at,"
         "COALESCE(c.name,'') FROM review_tasks t LEFT JOIN cats c ON c.cat_id=t.claimed_cat_id "
-        "ORDER BY t.created_at DESC LIMIT 300").fetchall()
+        f"{where} ORDER BY t.created_at DESC LIMIT 300").fetchall()
     names = {"photo": "照片归属", "note": "介绍修改", "appeal": "信息纠错"}
     states = {"pending": "待审", "approved": "通过", "rejected": "拒绝"}
     items = []
@@ -557,13 +749,14 @@ def reviews_page(db):
 <td><code>{escape(target_id[:10])}…</code></td><td>{escape(states.get(state, state))}</td>
 <td>{yes} / {no} / {skip}</td><td>{quorum}</td><td>{escape(decided_text or "—")}</td>
 <td>{escape((created or "")[:19].replace("T", " "))}</td></tr>""")
-    body = f"""<section class="card wide"><p class="sub">最近 300 条公审任务 · 票数顺序为 确认 / 否定 / 不确定 · 最多 5 票</p>
-    <div class="table-scroll"><table><thead><tr><th>类型 / 猫</th><th>对象</th><th>结果</th><th>票数</th><th>门槛</th><th>决定时间</th><th>创建时间</th></tr></thead>
+    body = f"""<section class="card wide">{pending_filter(pending_only, "仅待公审")}<p class="sub">最多 300 条公审任务 · 票数顺序为 确认 / 否定 / 不确定 · 最多 5 票</p>
+    <div class="table-scroll history-table" tabindex="0" role="region" aria-label="记录明细，可横向查看"><table><thead><tr><th>类型 / 猫</th><th>对象</th><th>结果</th><th>票数</th><th>门槛</th><th>决定时间</th><th>创建时间</th></tr></thead>
     <tbody>{''.join(items) or '<tr><td colspan="7">暂无公审记录</td></tr>'}</tbody></table></div></section>"""
     return admin_document("公审历史", "查看照片归属、介绍修改和信息纠错的投票结果。", body, back=True)
 
 
-def appeals_page(db):
+def appeals_page(db, pending_only=False):
+    where = " WHERE a.status='pending'" if pending_only else ""
     rows = db.execute(
         "SELECT a.appeal_id,a.target_type,a.target_id,a.reason_type,a.detail,"
         "a.suggest_name,a.suggest_status,a.status,a.created_at,a.resolved_at,"
@@ -571,14 +764,14 @@ def appeals_page(db):
         "          WHERE p.photo_id=a.target_id),(SELECT c.name FROM cats c JOIN cat_note_revisions r "
         "          ON r.cat_id=c.cat_id WHERE r.revision_id=a.target_id),"
         "         (SELECT c.name FROM cats c WHERE c.cat_id=a.target_id),a.target_id) "
-        "FROM appeals a ORDER BY a.created_at DESC LIMIT 500").fetchall()
+        f"FROM appeals a{where} ORDER BY a.created_at DESC LIMIT 500").fetchall()
     reasons = {"name": "名字有误", "photo": "照片不是这只猫", "status": "状态有误",
                "duplicate": "重复档案", "copyright": "侵权或不想展示", "other": "其他"}
     states = {"pending": "待公审", "approved": "已通过", "rejected": "未通过", "cancelled": "已撤销"}
     body = f"""<section class="card wide">
-    <p class="sub">最近 500 条纠错 · 待公审的记录可以由管理员撤销 · 撤销后保留历史</p>
+    {pending_filter(pending_only, "仅待公审")}<p class="sub">最多 500 条纠错 · 待公审的记录可以由管理员撤销 · 撤销后保留历史</p>
     <p class="actions"><a class="button" href="changes">查看变更记录</a></p>
-    <div class="table-scroll"><table><thead><tr><th>猫</th><th>问题</th><th>说明 / 建议</th><th>状态</th><th>提交时间</th><th>处理时间</th><th>操作</th></tr></thead>
+    <div class="table-scroll history-table" tabindex="0" role="region" aria-label="记录明细，可横向查看"><table><thead><tr><th>猫</th><th>问题</th><th>说明 / 建议</th><th>状态</th><th>提交时间</th><th>处理时间</th><th>操作</th></tr></thead>
     <tbody>{''.join(
         f"<tr><td><strong>{escape(name)}</strong><br><small>{escape(appeal_id)}</small></td>"
         f"<td>{escape(reasons.get(reason, reason))}</td>"
@@ -620,7 +813,7 @@ def changes_page(db):
     actors = {"admin": "管理员", "public-review": "公审"}
     body = f"""<section class="card wide">
     <p class="sub">纠错公审和管理员修改记录 · 最近 500 条</p>
-    <div class="table-scroll"><table><thead><tr><th>猫</th><th>变更</th><th>原值</th><th>新值</th><th>来源</th><th>操作者</th><th>时间</th></tr></thead>
+    <div class="table-scroll history-table" tabindex="0" role="region" aria-label="记录明细，可横向查看"><table><thead><tr><th>猫</th><th>变更</th><th>原值</th><th>新值</th><th>来源</th><th>操作者</th><th>时间</th></tr></thead>
     <tbody>{''.join(
         f"<tr><td><strong>{escape(name)}</strong></td><td>{escape(labels.get(field, field))}</td>"
         f"<td><code>{escape((old_value or '—')[:80])}</code></td>"
@@ -632,6 +825,113 @@ def changes_page(db):
     </section>"""
     return admin_document("变更记录", "查看纠错公审和管理员修改留下的改名、改状态、改介绍、移除照片和换封面记录。",
                           body, back=True)
+
+
+def dashboard_queue(db):
+    items = (
+        ("课程反馈", "courses", db.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]),
+        ("待公审", "reviews?status=pending", db.execute("SELECT COUNT(*) FROM review_tasks WHERE status='pending'").fetchone()[0]),
+        ("待处理纠错", "appeals?status=pending", db.execute("SELECT COUNT(*) FROM appeals WHERE status='pending'").fetchone()[0]),
+    )
+    return "".join(
+        f'<a class="queue-link" href="admin/{route}">{name} <b class="{"has-work" if count else ""}">{count:,}</b></a>'
+        for name, route, count in items
+    )
+
+
+def dashboard_trend(trend, start, end):
+    if not trend:
+        return '<p class="empty">所选日期内暂无使用记录</p>'
+    values = {day: active for day, active, _ in trend}
+    graph_start = max(start, end - timedelta(days=59))
+    days = [str(graph_start + timedelta(days=n)) for n in range((end - graph_start).days + 1)]
+    peak = max((values.get(day, 0) for day in days), default=0) or 1
+    bars = "".join(
+        f'<div class="chart-bar" style="--bar:{values.get(day, 0) * 100 / peak:.2f}%" '
+        f'title="{day} · {values.get(day, 0):,} 台"></div>'
+        for day in days
+    )
+    detail = table(("北京时间", "活跃安装", "启动次数"), trend, label="每日使用明细")
+    return (f'<div class="chart-scroll" tabindex="0" role="region" aria-label="每日活跃安装趋势，可横向查看">'
+            f'<div class="chart-grid" aria-hidden="true">{bars}</div></div>'
+            f'<div class="chart-axis"><span>{graph_start}</span><span>{end}</span></div>'
+            f'<details><summary>查看所选日期的每日活跃和启动次数</summary>{detail}</details>')
+
+
+def module_tree(counts):
+    shown = set()
+
+    def item(node):
+        key, children = node
+        shown.add(key)
+        name = escape(MODULE_LABELS.get(key, key))
+        label = (f'<span class="module-node"><span>{name}</span>'
+                 f'<strong>{counts.get(key, 0):,}</strong></span>')
+        if children:
+            subtree = "".join(item(child) for child in children)
+            return f'<li><details><summary>{label}</summary><ul class="module-children">{subtree}</ul></details></li>'
+        return f'<li>{label}</li>'
+
+    rows = "".join(item(node) for node in MODULE_TREE)
+    rows += "".join(item((key, ())) for key in sorted(counts.keys() - shown))
+    return f'<ul class="module-tree" aria-label="模块层级与打开次数">{rows}</ul>'
+
+
+def login_sync_list(rates):
+    def count_pair(label, ok, failed):
+        if not ok and not failed:
+            return f'<p>{label}：无记录</p>'
+        return f'<p>{label}：{ok:,} 成功 / {failed:,} 失败</p>'
+    rows = []
+    for name, login_ok, login_fail, sync_ok, sync_fail, rate in rates:
+        ok = count_pair("登录", login_ok, login_fail)
+        sync = count_pair("同步", sync_ok, sync_fail)
+        badge = f"同步成功率 {rate}" if rate != "—" else "同步成功率 —"
+        rows.append(f'<li class="rate-row"><strong>{escape(name)}</strong>{ok}{sync}'
+                    f'<span class="rate-percent">{escape(badge)}</span></li>')
+    return f'<ul class="rate-list" aria-label="各接口登录和同步统计">{"".join(rows)}</ul>'
+
+
+def usage_totals(db, start, end):
+    return db.execute(
+        """SELECT COUNT(DISTINCT install), COALESCE(SUM(CASE WHEN event='open' THEN n ELSE 0 END), 0)
+           FROM activity WHERE day BETWEEN ? AND ?""", (str(start), str(end))
+    ).fetchone()
+
+
+def usage_delta(current, previous):
+    if previous == 0:
+        return ("up", "新增记录") if current else ("flat", "两段均无记录")
+    if current == previous:
+        return "flat", "持平 0%"
+    delta = current - previous
+    return ("up" if delta > 0 else "down",
+            f'{"↑" if delta > 0 else "↓"} {abs(delta) / previous:.1%}')
+
+
+def usage_comparison(db, start, end, *, day=None):
+    day = day if day is not None else today()
+    complete_end = min(end, day - timedelta(days=1))
+    title = '<section class="compare-panel" aria-label="用量增减"><h3>对比上一段等长日期</h3>'
+    if complete_end < start:
+        return title + '<p class="empty">今天尚未结束，暂不比较增减。</p></section>'
+    length = (complete_end - start).days + 1
+    if start.toordinal() <= length:
+        return title + '<p class="empty">没有可比较的上一段日期。</p></section>'
+    previous_start = start - timedelta(days=length)
+    previous_end = start - timedelta(days=1)
+    current = usage_totals(db, start, complete_end)
+    previous = usage_totals(db, previous_start, previous_end)
+    cards = []
+    for label, now, old in zip(("活跃安装（去重）", "启动次数"), current, previous):
+        tone, description = usage_delta(now, old)
+        cards.append(f'<div class="compare-card"><dt>{label}</dt><dd><strong class="compare-number">{now:,}</strong>'
+                     f'<span class="compare-tag compare-{tone}">{description}</span><br>'
+                     f'<span class="compare-old">上段 {old:,}</span></dd></div>')
+    partial = "；今天未结束，不计入对比" if complete_end < end else ""
+    return (f'{title}<p class="compare-period">{start:%m-%d}～{complete_end:%m-%d} 对比 '
+            f'{previous_start:%m-%d}～{previous_end:%m-%d} · 各 {length} 天{partial}</p>'
+            f'<dl class="compare-grid">{"".join(cards)}</dl></section>')
 
 
 def dashboard(db, start, end):
@@ -648,38 +948,31 @@ def dashboard(db, start, end):
                       for name, value in (("累计参与安装", count), ("日活安装", daily),
                                           ("周活安装", weekly), ("月活安装", monthly)))
     module_counts = {target: n for kind, target, n in counts if kind == "module" and target != "sportsGrades"}
-    module_counts.setdefault("water", 0)
-    module_counts.setdefault("ujing", 0)
-    module_counts.setdefault("trajectory", 0)
-    module_counts.setdefault("curriculum", 0)
-    modules = sorted(((MODULE_LABELS.get(target, target), n) for target, n in module_counts.items()),
-                     key=lambda item: item[1], reverse=True)
-    maximum = max((n for _, n in modules), default=1) or 1
-    ranking = "".join(
-        f'<li><div><span>{escape(name)}</span><strong>{n:,}</strong></div>'
-        f'<progress max="{maximum}" value="{n}" aria-label="{escape(name)}打开次数"></progress></li>'
-        for name, n in modules
-    )
-    rank_html = f'<ol class="rank">{ranking}</ol>' if ranking else '<p class="empty">所选范围内暂无打开记录</p>'
     localized_rates = ((ENDPOINT_LABELS.get(key, key), *row) for key, *row in rates)
     body = f"""
+<section class="card queue" aria-labelledby="queue-title">
+<h2 id="queue-title">待处理事项</h2>
+<p class="sub">不受统计日期影响；纠错任务可能同时计入待公审。</p>
+<div class="queue-grid">{dashboard_queue(db)}</div></section>
+<div class="stats-head"><h2>使用统计</h2></div>
 <form method="get" class="filters card" aria-label="筛选统计日期">
 <label>开始日期<input name="from" type="date" value="{escape(str(start))}" required></label>
 <label>结束日期<input name="to" type="date" value="{escape(str(end))}" required></label>
 <button type="submit">应用筛选</button></form>
 <dl class="metrics">{metrics}</dl>
-<p class="actions"><a class="button" href="admin/devices">设备与权限</a><a class="button" href="admin/reviews">公审历史</a><a class="button" href="admin/appeals">纠错记录</a><a class="button" href="admin/changes">变更记录</a></p>
 <p class="sub footnote">北京时间 · 日、周、月活跃以所选结束日为准</p>
 <div class="panels">
+<section class="card wide"><h2>每日活跃安装</h2><p class="sub">柱高表示当天的活跃安装量，图表最多显示所选范围内最近 60 天。</p>
+{usage_comparison(db, start, end)}
+{dashboard_trend(trend, start, end)}</section>
 <section class="card wide suggestions">
 {section_head("进度反馈", f"共 {suggestion_total} 条 · 最近 6 条预览", "admin/feedback", "查看全部")}
-{table(("收到时间", "分类", "内容"), suggestion_rows, label="应用功能反馈")}</section>
-<section class="card wide"><h2>使用趋势</h2>{table(("北京时间", "活跃安装", "启动次数"), trend, label="每日使用明细")}</section>
-<section class="card"><h2>模块排行</h2><p class="sub">所选日期内的页面打开次数，不代表查询成功或使用人数。新模块仅在支持上报的版本中统计。</p>{rank_html}</section>
+{feedback_list(suggestion_rows, preview=True)}</section>
+<section class="card module-panel"><h2>模块打开次数</h2><p class="sub">按主入口分组，可展开子模块。各项只显示自身上报次数，父级不累加子级。</p>{module_tree(module_counts)}</section>
 <section class="card"><h2>版本分布</h2>{table(("版本", "参与安装"), versions, label="版本分布")}</section>
-<section class="card wide rate-table"><h2>登录与同步</h2>{table(("接口", "登录成功", "登录失败", "同步成功", "同步失败", "同步成功率"), localized_rates, label="登录与同步明细，可横向查看")}</section>
+<section class="card wide rate-panel"><h2>登录与同步</h2>{login_sync_list(localized_rates)}</section>
 <section class="card wide">
-{section_head("课程反馈与规则", f"待审核 {len(pending)} 条 · 已通过 {len(rules)} 条", "admin/courses", "查看全部")}
+{section_head("课程反馈与规则", "各显示最近 3 条待审核和已通过记录", "admin/courses", "查看全部")}
 {course_list(pending[:3], rules[:3])}
 </section>
 </div>"""
@@ -1803,13 +2096,13 @@ class Handler(BaseHTTPRequestHandler):
                     elif path.path == "/admin/courses":
                         page = courses_page(db)
                     elif path.path == "/admin/devices":
-                        page = devices_page(db, query.get("message", [""])[0])
+                        page = devices_page(db, query.get("message", [""])[0], query.get("q", [""])[0])
                     elif path.path == "/admin/reviews":
-                        page = reviews_page(db)
+                        page = reviews_page(db, query.get("status", [""])[0] == "pending")
                     elif path.path == "/admin/changes":
                         page = changes_page(db)
                     elif path.path == "/admin/appeals":
-                        page = appeals_page(db)
+                        page = appeals_page(db, query.get("status", [""])[0] == "pending")
                     else:
                         if "from" in query or "to" in query:
                             end = parse_day(query.get("to", [str(today())])[0])
@@ -1822,8 +2115,12 @@ class Handler(BaseHTTPRequestHandler):
                                 end = today()
                                 start = end - timedelta(days=29)
                         page = dashboard(db, start, end)
-                        cookie = (f"nynu_admin_range={start}_{end}; Path=/admin; "
+                        # The proxy strips the public prefix, but browsers match the public path.
+                        cookie_path = _PUBLIC_ORIGIN.path.rstrip("/") + "/admin"
+                        cookie = (f"nynu_admin_range={start}_{end}; Path={cookie_path}; "
                                   "Max-Age=31536000; HttpOnly; SameSite=Lax")
+                        if _PUBLIC_ORIGIN.scheme == "https":
+                            cookie += "; Secure"
                         return self.reply(200, page, "text/html; charset=utf-8",
                                           headers=(("Set-Cookie", cookie),))
                 return self.reply(200, page, "text/html; charset=utf-8")
@@ -1875,12 +2172,14 @@ class Handler(BaseHTTPRequestHandler):
                 form = parse_qs(self.rfile.read(size).decode())
                 code = form.get("code", [""])[0]
                 action = form.get("action", [""])[0]
+                token = normalize_device_search(form.get("q", [""])[0][:24])
+                destination = "../admin/devices" + (f"?q={token}" if token else "")
                 try:
                     with database() as db:
                         change_device(db, code, action)
                 except ValueError:
-                    return self.reply(303, "", headers=(("Location", "../admin/devices"),))
-                return self.reply(303, "", headers=(("Location", "../admin/devices"),))
+                    return self.reply(303, "", headers=(("Location", destination),))
+                return self.reply(303, "", headers=(("Location", destination),))
             if route == "/admin/appeals/cancel":
                 if not self.authorized(): return
                 if self.headers.get("Origin") != os.environ["NYNU_ORIGIN"]: return self.error(403)
