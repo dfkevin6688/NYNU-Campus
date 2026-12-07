@@ -583,10 +583,11 @@
   function listPage() {
     prefetchReview();
     void prefetchRanking();
-    const count = seed.filter((cat) => cat.status === "campus").length;
+    const campus = seed.filter((cat) => cat.status === "campus").length;
+    const total = seed.length;
     return `<section class="cat-page">
       <div class="cat-list-head">
-        <div class="cat-title-line"><h1>咪咪</h1><span>已记录 ${count} 只</span></div>
+        <div class="cat-title-line"><h1>咪咪</h1><span>共 ${total} 只 · 在校 ${campus}</span></div>
         <div class="cat-head-actions">${btn("排行", "cat-ranking", "cat-review-link")}${btn("公审", "cat-review", "cat-review-link")}
           <button type="button" class="cat-more" aria-label="更多" data-act="cat-more">${icon("more")}</button>
         </div>
