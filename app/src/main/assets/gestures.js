@@ -11,7 +11,12 @@ let suppressTap = 0;
 let preparedTrack = null;
 let preparedPages = new Map();
 
-function adjacentSwipePage(direction) {
+function isReviewSwipe(track) {
+  return track?.parentElement.classList.contains("cat-review-swipe");
+}
+
+function adjacentSwipePage(direction, track) {
+  if (isReviewSwipe(track)) return window.cats.reviewSwipePage(direction);
   if (tab === "cats") {
     const order = ["campus", "followed", "all", "adopted", "missing", "pending"];
     const target = order[order.indexOf(stateFilterForSwipe()) + direction];
@@ -81,7 +86,7 @@ function prepareSwipe(track) {
   }
   for (const direction of [-1, 1]) {
     if (preparedPages.has(direction)) continue;
-    const next = adjacentSwipePage(direction);
+    const next = adjacentSwipePage(direction, track);
     if (!next) continue;
     mountSwipePage(track, direction, next);
   }
@@ -94,7 +99,7 @@ function queueSwipePreparation() {
     return;
   }
   // Mount the first pair in the same render as the timetable, before any touch.
-  if (tab === "grid" && track !== preparedTrack) {
+  if ((tab === "grid" || isReviewSwipe(track)) && track !== preparedTrack) {
     prepareSwipe(track);
     return;
   }
@@ -137,6 +142,24 @@ function clearSwipe(drag, action, page) {
   sliding = null;
   const rerender = deferredSwipeRender;
   deferredSwipeRender = false;
+  if (action && isReviewSwipe(drag.track)) {
+    if (!window.cats.commitReviewSwipe(action) || rerender) {
+      render();
+    } else {
+      drag.track.querySelector(".swipe-current").remove();
+      for (const neighbor of drag.pages.values()) {
+        if (neighbor !== page) neighbor.panel.remove();
+      }
+      page.panel.className = "swipe-current";
+      page.panel.removeAttribute("style");
+      page.panel.removeAttribute("aria-hidden");
+      page.panel.inert = false;
+      preparedTrack = null;
+      queueSwipePreparation();
+    }
+    window.scrollTo(0, 0);
+    return;
+  }
   if (action && page && !rerender) {
     // Promote the already rendered page rather than rebuilding it on release.
     for (const neighbor of drag.pages.values()) {
@@ -192,7 +215,7 @@ function startSwipeMotion(drag) {
   if (!drag.width) return false;
   sliding = drag;
   if (tab !== "grid") drag.track.classList.add("swipe-moving");
-  if (drag.pill) {
+  if (drag.pill || isReviewSwipe(drag.track)) {
     const top = Math.max(0, -drag.track.getBoundingClientRect().top);
     for (const page of drag.pages.values()) page.panel.style.insetBlockStart = top + "px";
   }
@@ -225,6 +248,19 @@ function selectSwipeFilter(action) {
   return true;
 }
 
+function selectReviewSwipe(direction) {
+  if (sliding || gesture) return false;
+  const track = $("main").querySelector(".cat-review-swipe .swipe-track");
+  if (!track?.clientWidth) return false;
+  prepareSwipe(track);
+  const page = preparedPages.get(direction);
+  if (!page) return false;
+  const drag = {track, distance: 0, pages: preparedPages};
+  if (!startSwipeMotion(drag)) return false;
+  settleSwipe(drag, page);
+  return true;
+}
+
 document.addEventListener("touchstart", event => {
   if (event.touches.length !== 1 || $("dialog").open) return;
   const point = event.touches[0];
@@ -241,6 +277,10 @@ document.addEventListener("touchstart", event => {
   const content = target.closest(".swipe-current");
   const track = content?.parentElement;
   if (!track) return;
+  if (isReviewSwipe(track)) {
+    const rail = target.closest(".cat-review-reference-grid");
+    if (rail && rail.scrollWidth > rail.clientWidth + 2) return;
+  }
   prepareSwipe(track);
   if (!preparedPages.size) return;
   const filters = track.closest("main").querySelector(".swipe-filters");

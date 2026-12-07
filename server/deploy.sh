@@ -66,6 +66,7 @@ install -m 644 "$SCRIPT_DIR/wsgi.py" "$APP/wsgi.py"
 install -m 644 "$SCRIPT_DIR/gunicorn.conf.py" "$APP/gunicorn.conf.py"
 install -m 644 "$SCRIPT_DIR/promote_device.py" "$APP/promote_device.py"
 install -m 644 "$SCRIPT_DIR/warm_caches.py" "$APP/warm_caches.py"
+install -m 644 "$SCRIPT_DIR/export_photos.py" "$APP/export_photos.py"
 install -m 644 "$SCRIPT_DIR/requirements.txt" "$APP/requirements.txt"
 install -m 644 "$SCRIPT_DIR/nynu-campus.service" /etc/systemd/system/nynu-campus.service
 

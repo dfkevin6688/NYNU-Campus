@@ -2507,16 +2507,17 @@ function updateDock(selected) {
   });
 }
 let pageEntrance = null;
-function animatePageEntry(name) {
+function animatePageEntry(name, {target, direction = 0} = {}) {
   pageEntrance?.cancel();
   pageEntrance = null;
   if (swipeMotion.matches) return;
   // Leave the paged timetable itself fully painted and ready for a drag.
-  const target = name === "grid" ? $("main").querySelector(".tt-toolbar") : $("main");
+  target ??= name === "grid" ? $("main").querySelector(".tt-toolbar") : $("main");
   if (!target?.animate) return;
   const offset = name === "grid" ? 2 : 5;
+  const from = direction ? `translate3d(${direction * 18}px,0,0)` : `translate3d(0,${offset}px,0)`;
   pageEntrance = target.animate([
-    {opacity:.86, transform:"translate3d(0," + offset + "px,0)"},
+    {opacity:.86, transform:from},
     {opacity:1, transform:"translate3d(0,0,0)"}
   ], {duration:175, easing:"cubic-bezier(.22,.7,.34,1)"});
 }

@@ -98,6 +98,8 @@ final class CampusNetwork {
                     case "catVote": path = "/v1/cats/vote"; post = true; break;
                     case "catPhoto": path = "/v1/cats/photo"; post = true; break;
                     case "catPreview": path = "/v1/cats/preview"; post = true; break;
+                    case "catManageIdentities": path = "/v1/admin/photo/identities"; post = true; break;
+                    case "catTag": path = "/v1/cats/photo/tag"; post = true; break;
                     case "catDelete": path = "/v1/cats/photo/delete"; post = true; break;
                     case "catLike": path = "/v1/cats/like"; post = true; break;
                     case "catCover": path = "/v1/admin/cover"; post = true; break;

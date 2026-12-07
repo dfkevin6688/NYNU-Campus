@@ -1062,7 +1062,30 @@ def invalidate_cover(cat_id):
         pass
 
 
-def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=False, direct=False):
+def photo_mark(mark):
+    if not isinstance(mark, dict):
+        raise ValueError("mark")
+    x, y = mark.get("x"), mark.get("y")
+    if x is None and y is None:
+        return None, None
+    if any(type(value) not in (float, int) or not 0 <= value <= 1 for value in (x, y)):
+        raise ValueError("mark position")
+    return x, y
+
+
+def add_photo_tag(db, photo_id, cat_id, digest, mark, approved=False):
+    x, y = photo_mark(mark)
+    tag_id = secrets.token_hex(16)
+    db.execute("INSERT INTO cat_photo_tags(tag_id,photo_id,cat_id,device_hash,status,x,y) VALUES(?,?,?,?,?,?,?)",
+               (tag_id, photo_id, cat_id, digest, "approved" if approved else "pending", x, y))
+    if not approved:
+        db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,quorum,created_at) "
+                   "VALUES(?,?,?,?,?,?,?)", (tag_id, "tag", tag_id, cat_id, "pending", 5, iso_now()))
+    return tag_id
+
+
+def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=False, direct=False,
+                   marks=None, unknown_cats=False):
     digest, code, role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
@@ -1095,6 +1118,19 @@ def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=Fal
         thumb = ImageOps.fit(image, (300, 300), method=resample)
     except Exception:
         raise ValueError("image")
+    if marks is not None and (not isinstance(marks, list) or len(marks) > 8):
+        raise ValueError("photo marks")
+    selected = {}
+    for mark in marks or []:
+        photo_mark(mark)
+        key = mark.get("cat_id")
+        if (not isinstance(key, str) or key in selected or
+                (key != cat_id and not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (key,)).fetchone())):
+            raise ValueError("marked cat")
+        selected[key] = mark
+    if len(selected) + (cat_id not in selected) > 8:
+        raise ValueError("photo marks")
+    group = bool(selected or unknown_cats)
     photo_id = secrets.token_hex(16)
     (CAT_DIR / "original").mkdir(parents=True, exist_ok=True)
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
@@ -1118,14 +1154,20 @@ def save_cat_photo(db, token, cat_id, cat_name, image_value, caption="", raw=Fal
         stamp = iso_now()
         status = "approved" if direct else "pending"
         db.execute("INSERT INTO cat_photos(photo_id,cat_id,device_hash,original_path,thumb_path,"
-                   "caption,status,created_at,reviewed_at,thumb_revision,browse_revision) "
-                   "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   "caption,status,created_at,reviewed_at,thumb_revision,browse_revision,group_photo,unknown_cats) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                    (photo_id, cat_id, digest, str(original_path), str(thumb_path),
-                    str(caption or "")[:120], status, stamp, stamp if direct else None, *assets))
+                    str(caption or "")[:120], status, stamp, stamp if direct else None, *assets, group, unknown_cats))
         result = {"photo_id": photo_id, "status": status, "cat_id": cat_id, "thumb": thumb_data(thumb_path)}
+        if group:
+            primary = add_photo_tag(db, photo_id, cat_id, digest, selected.pop(cat_id, {}), direct)
+            for key, mark in selected.items():
+                add_photo_tag(db, photo_id, key, digest, mark, direct)
+            if not direct:
+                result["task_id"] = primary
         if direct:
             result["direct"] = True
-        else:
+        elif not group:
             task_id = secrets.token_hex(16)
             db.execute("INSERT INTO review_tasks(task_id,target_type,target_id,claimed_cat_id,status,"
                        "quorum,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -1180,6 +1222,10 @@ def save_import_photo(db, data):
     exists = db.execute("SELECT 1 FROM cat_photos WHERE photo_id=?", (photo_id,)).fetchone()
     if exists and not replace:
         return {"photo_id": photo_id, "status": "exists"}
+    if exists and db.execute(
+            "SELECT 1 FROM cat_photos p WHERE p.photo_id=? AND (p.group_photo OR "
+            "EXISTS(SELECT 1 FROM cat_photo_tags t WHERE t.photo_id=p.photo_id))", (photo_id,)).fetchone():
+        raise ValueError("photo has identity tags")
     (CAT_DIR / "original").mkdir(parents=True, exist_ok=True)
     (CAT_DIR / "thumb").mkdir(parents=True, exist_ok=True)
     source_id = photo_id + "." + secrets.token_hex(8)
@@ -1287,9 +1333,11 @@ def cat_catalog(db, token, known=None, cover_ids=None, known_version=None):
         "SELECT c.cat_id,c.name,c.status,COUNT(p.photo_id),MAX(p.reviewed_at),"
         "COALESCE((SELECT text FROM cat_notes n WHERE n.cat_id=c.cat_id),''),"
         "c.gallery_revision,c.cover_revision,latest.photo_id,latest.thumb_revision "
-        "FROM cats c LEFT JOIN cat_photos p ON p.cat_id=c.cat_id AND p.status='approved' "
+        "FROM cats c LEFT JOIN cat_gallery_members m ON m.cat_id=c.cat_id "
+        "LEFT JOIN cat_photos p ON p.photo_id=m.photo_id "
         "LEFT JOIN cat_photos latest ON latest.photo_id=("
-        "SELECT cover.photo_id FROM cat_photos cover WHERE cover.cat_id=c.cat_id AND cover.status='approved' "
+        "SELECT cover.photo_id FROM cat_gallery_members member JOIN cat_photos cover USING(photo_id) "
+        "WHERE member.cat_id=c.cat_id "
         "ORDER BY cover.reviewed_at DESC,cover.photo_id DESC LIMIT 1) "
         "WHERE c.cat_id NOT LIKE 'cat-multi%' GROUP BY c.cat_id ORDER BY c.name").fetchall()
     db.commit()
@@ -1381,6 +1429,14 @@ def cat_updates(db, token, known, version=None):
     return cat_catalog(db, token, known, known_version=version)
 
 
+def delete_photo_review_tasks(db, photo_id):
+    target = ("(target_type='photo' AND target_id=?) OR "
+              "(target_type='tag' AND target_id IN (SELECT tag_id FROM cat_photo_tags WHERE photo_id=?))")
+    db.execute("DELETE FROM review_votes WHERE task_id IN (SELECT task_id FROM review_tasks WHERE " + target + ")",
+               (photo_id, photo_id))
+    db.execute("DELETE FROM review_tasks WHERE " + target, (photo_id, photo_id))
+
+
 def cancel_submission(db, token, photo_id):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
@@ -1397,9 +1453,8 @@ def cancel_submission(db, token, photo_id):
     if not db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND device_hash=? AND status='pending'",
                       (photo_id, digest)).fetchone():
         raise ValueError("not pending")
-    db.execute("DELETE FROM review_votes WHERE task_id IN "
-               "(SELECT task_id FROM review_tasks WHERE target_type='photo' AND target_id=?)", (photo_id,))
-    db.execute("DELETE FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,))
+    delete_photo_review_tasks(db, photo_id)
+    db.execute("DELETE FROM cat_photo_tags WHERE photo_id=?", (photo_id,))
     db.execute("UPDATE cat_photos SET status='cancelled',reviewed_at=? WHERE photo_id=?",
                (iso_now(), photo_id))
     return {"accepted": True, "cancelled": True}
@@ -1584,7 +1639,93 @@ def remove_photo_files(photo_id, recorded_paths=()):
         path.unlink(missing_ok=True)
 
 
-def delete_cat_photo(db, token, photo_id, privileged=False):
+def suggest_photo_tag(db, token, photo_id, cat_id, mark):
+    digest, _code, _role, status = register_device(db, token)
+    if status != "active":
+        raise ValueError("device blocked")
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute("SELECT 1 FROM cat_gallery_members WHERE photo_id=?", (photo_id,)).fetchone():
+        raise ValueError("photo")
+    if (not isinstance(cat_id, str) or cat_id.startswith("cat-multi") or
+            not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone()):
+        raise ValueError("cat")
+    if db.execute("SELECT 1 FROM cat_gallery_members WHERE photo_id=? AND cat_id=?", (photo_id, cat_id)).fetchone():
+        raise ValueError("already identified")
+    old = db.execute("SELECT tag_id,status FROM cat_photo_tags WHERE photo_id=? AND cat_id=?",
+                     (photo_id, cat_id)).fetchone()
+    if old and old[1] == "pending":
+        return {"status": "pending", "task_id": old[0]}
+    if db.execute("SELECT COUNT(*) FROM cat_photo_tags WHERE photo_id=? AND status IN ('approved','pending')",
+                  (photo_id,)).fetchone()[0] >= 8:
+        raise ValueError("too many identities")
+    if old:
+        db.execute("DELETE FROM cat_photo_tags WHERE tag_id=?", (old[0],))
+    return {"status": "pending", "task_id": add_photo_tag(db, photo_id, cat_id, digest, mark)}
+
+
+def photo_identity_revision(cat_ids, unknown_cats):
+    content = json.dumps((sorted(cat_ids), unknown_cats), separators=(",", ":"))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:24]
+
+
+def manage_photo_identities(db, token, photo_id, cat_ids=None, unknown_cats=False, version=None):
+    digest, _code, role, status = register_device(db, token)
+    if status != "active" or role != "admin":
+        raise ValueError("admin")
+    if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
+        raise ValueError("photo")
+    db.execute("BEGIN" if cat_ids is None else "BEGIN IMMEDIATE")
+    row = db.execute("SELECT unknown_cats FROM cat_photos WHERE photo_id=? AND status='approved'",
+                     (photo_id,)).fetchone()
+    if not row:
+        raise ValueError("photo")
+    original_ids = [row[0] for row in db.execute(
+        "SELECT cat_id FROM cat_gallery_members WHERE photo_id=? ORDER BY cat_id", (photo_id,))]
+    current_unknown = bool(row[0])
+    current_version = photo_identity_revision(original_ids, current_unknown)
+    if cat_ids is None:
+        return {"cat_ids": original_ids, "unknown_cats": current_unknown, "version": current_version}
+    if version != current_version:
+        return {"conflict": True}
+    if (not isinstance(cat_ids, list) or not 1 <= len(cat_ids) <= 8 or
+            any(not isinstance(cat_id, str) or cat_id.startswith("cat-multi") for cat_id in cat_ids)
+            or len(set(cat_ids)) != len(cat_ids)):
+        raise ValueError("photo cats")
+    for cat_id in cat_ids:
+        if not db.execute("SELECT 1 FROM cats WHERE cat_id=?", (cat_id,)).fetchone():
+            raise ValueError("cat")
+    if set(cat_ids) != set(original_ids) or current_unknown != unknown_cats:
+        for cat_id in cat_ids:
+            existing = db.execute("SELECT tag_id,status FROM cat_photo_tags WHERE photo_id=? AND cat_id=?",
+                                  (photo_id, cat_id)).fetchone()
+            if not existing:
+                add_photo_tag(db, photo_id, cat_id, digest, {}, approved=True)
+            elif existing[1] != "approved":
+                db.execute("UPDATE cat_photo_tags SET status='approved' WHERE tag_id=?", (existing[0],))
+                db.execute("UPDATE review_tasks SET status='approved',decided_at=? "
+                           "WHERE target_type='tag' AND target_id=? AND status='pending'",
+                           (iso_now(), existing[0]))
+        for cat_id in set(original_ids) - set(cat_ids):
+            db.execute("UPDATE cat_photo_tags SET status='removed' WHERE photo_id=? AND cat_id=? AND status='approved'",
+                       (photo_id, cat_id))
+        db.execute("UPDATE cat_photos SET group_photo=1,unknown_cats=? WHERE photo_id=?", (unknown_cats, photo_id))
+    return {"cat_ids": cat_ids, "unknown_cats": unknown_cats,
+            "version": photo_identity_revision(cat_ids, unknown_cats)}
+
+
+def remove_gallery_photo(db, photo_id, cat_id):
+    if not db.execute("SELECT 1 FROM cat_gallery_members WHERE photo_id=? AND cat_id=?", (photo_id, cat_id)).fetchone():
+        return False
+    removed = db.execute("UPDATE cat_photo_tags SET status='removed' WHERE photo_id=? AND cat_id=? AND status='approved'",
+                         (photo_id, cat_id)).rowcount
+    if not removed:
+        db.execute("UPDATE cat_photos SET group_photo=1 WHERE photo_id=? AND cat_id=?", (photo_id, cat_id))
+        db.execute("UPDATE cats SET gallery_revision=gallery_revision+1 WHERE cat_id=?", (cat_id,))
+        db.execute("UPDATE catalog_state SET revision=revision+1 WHERE id=1")
+    return True
+
+
+def delete_cat_photo(db, token, photo_id, privileged=False, cat_id=None):
     if not privileged:
         _digest, _code, role, status = register_device(db, token)
         if status != "active" or role != "admin":
@@ -1592,15 +1733,16 @@ def delete_cat_photo(db, token, photo_id, privileged=False):
     if not isinstance(photo_id, str) or not re.fullmatch(r"[a-f0-9]{32}", photo_id):
         raise ValueError("photo")
     db.execute("BEGIN IMMEDIATE")
+    if cat_id is not None:
+        if not isinstance(cat_id, str) or not remove_gallery_photo(db, photo_id, cat_id):
+            raise ValueError("photo association")
+        return {"removed": True, "photo_id": photo_id}
     row = db.execute("SELECT original_path,thumb_path,preview_path FROM cat_photos WHERE photo_id=?",
                      (photo_id,)).fetchone()
     if not row:
         raise ValueError("photo")
-    task_ids = [r[0] for r in db.execute(
-        "SELECT task_id FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,)).fetchall()]
-    for task_id in task_ids:
-        db.execute("DELETE FROM review_votes WHERE task_id=?", (task_id,))
-    db.execute("DELETE FROM review_tasks WHERE target_type='photo' AND target_id=?", (photo_id,))
+    delete_photo_review_tasks(db, photo_id)
+    db.execute("DELETE FROM cat_photo_tags WHERE photo_id=?", (photo_id,))
     db.execute("DELETE FROM cat_photos WHERE photo_id=?", (photo_id,))
     db.execute("DELETE FROM cat_photo_likes WHERE photo_id=?", (photo_id,))
     remove_photo_files(photo_id, row)
@@ -1681,20 +1823,33 @@ def cat_gallery(db, token, cat_id, before=None, limit=6, revision=None):
             raise ValueError("cursor")
         params.extend(before.split("|"))
         cursor = " AND (COALESCE(p.reviewed_at,''),p.photo_id)<(?,?)"
-    total = db.execute("SELECT COUNT(*) FROM cat_photos WHERE cat_id=? AND status='approved'",
+    total = db.execute("SELECT COUNT(*) FROM cat_gallery_members WHERE cat_id=?",
                        (cat_id,)).fetchone()[0]
     rows = db.execute(
         "SELECT p.photo_id,p.caption,p.thumb_revision,p.browse_revision,COALESCE(p.reviewed_at,''),"
         "(SELECT COUNT(*) FROM cat_photo_likes l WHERE l.photo_id=p.photo_id),"
         "EXISTS(SELECT 1 FROM cat_photo_likes l WHERE l.photo_id=p.photo_id AND l.device_hash=?) "
-        "FROM cat_photos p WHERE p.cat_id=? AND p.status='approved'" + cursor +
+        "FROM cat_gallery_members m JOIN cat_photos p USING(photo_id) WHERE m.cat_id=?" + cursor +
         " ORDER BY COALESCE(p.reviewed_at,'') DESC,p.photo_id DESC LIMIT ?", (*params, limit + 1)).fetchall()
     note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
-    db.commit()
     page = rows[:limit]
+    identities = {}
+    unknown = {}
+    if page:
+        ids = [row[0] for row in page]
+        placeholders = ",".join("?" for _ in ids)
+        for photo_id, marked_cat, name, x, y, unknown_cats in db.execute(
+                "SELECT m.photo_id,m.cat_id,c.name,t.x,t.y,p.unknown_cats FROM cat_gallery_members m "
+                "JOIN cats c USING(cat_id) JOIN cat_photos p USING(photo_id) "
+                "LEFT JOIN cat_photo_tags t ON t.photo_id=m.photo_id AND t.cat_id=m.cat_id "
+                f"WHERE m.photo_id IN ({placeholders}) ORDER BY c.name", ids):
+            identities.setdefault(photo_id, []).append({"cat_id": marked_cat, "name": name, "x": x, "y": y})
+            unknown[photo_id] = bool(unknown_cats)
+    db.commit()
     photos = [{"photo_id": photo_id, "thumb": asset_url("view", photo_id, thumb),
                "browse": asset_url("browse", photo_id, browse), "caption": caption,
-               "likes": likes, "liked": bool(liked)}
+               "likes": likes, "liked": bool(liked), "identities": identities.get(photo_id, []),
+               "unknown_cats": unknown.get(photo_id, False)}
               for photo_id, caption, thumb, browse, stamp, likes, liked in page]
     return {"photos": photos, "note": note[0] if note else "", "total": total,
             "append": before is not None, "next_cursor": f"{page[-1][4]}|{page[-1][0]}" if len(rows) > limit else None,
@@ -1726,7 +1881,7 @@ def save_note_revision(db, token, cat_id, cat_name, text):
 
 
 def save_appeal(db, token, target_type, target_id, reason_type, detail="", contact="",
-                suggest_name="", suggest_status=""):
+                suggest_name="", suggest_status="", photo_cat_id=None):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
@@ -1740,7 +1895,11 @@ def save_appeal(db, token, target_type, target_id, reason_type, detail="", conta
     if suggest_status and suggest_status not in ("campus", "adopted", "missing", "pending", "deceased"):
         raise ValueError("status")
     if target_type == "photo":
-        row = db.execute("SELECT cat_id FROM cat_photos WHERE photo_id=?", (target_id,)).fetchone()
+        if photo_cat_id is None:
+            row = db.execute("SELECT cat_id FROM cat_gallery_members WHERE photo_id=? LIMIT 1", (target_id,)).fetchone()
+        else:
+            row = db.execute("SELECT cat_id FROM cat_gallery_members WHERE photo_id=? AND cat_id=?",
+                             (target_id, photo_cat_id)).fetchone()
         cat_id = row[0] if row else ""
     elif target_type == "note":
         row = db.execute("SELECT cat_id FROM cat_note_revisions WHERE revision_id=?", (target_id,)).fetchone()
@@ -1790,69 +1949,108 @@ def review_thumbnail(photo_id, revision, legacy_path):
 
 
 def review_reference_page(db, cat_id, offset=0):
-    total = db.execute("SELECT COUNT(*) FROM cat_photos WHERE cat_id=? AND status='approved'",
+    total = db.execute("SELECT COUNT(*) FROM cat_gallery_members WHERE cat_id=?",
                        (cat_id,)).fetchone()[0]
     rows = db.execute(
-        "SELECT photo_id,thumb_revision,thumb_path FROM cat_photos "
-        "WHERE cat_id=? AND status='approved' "
-        "ORDER BY reviewed_at DESC,photo_id DESC LIMIT 4 OFFSET ?", (cat_id, offset)).fetchall()
+        "SELECT p.photo_id,p.thumb_revision,p.thumb_path FROM cat_gallery_members m "
+        "JOIN cat_photos p USING(photo_id) WHERE m.cat_id=? "
+        "ORDER BY p.reviewed_at DESC,p.photo_id DESC LIMIT 6 OFFSET ?", (cat_id, offset)).fetchall()
     references = [{"photo_id": photo_id, "thumb": review_thumbnail(photo_id, revision, path)}
                   for photo_id, revision, path in rows]
     return references, total
 
 
-def next_review(db, token):
+def next_review(db, token, kind=None, viewed=None):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
         raise ValueError("device blocked")
-    pending = db.execute("SELECT COUNT(*) FROM review_tasks WHERE status='pending'").fetchone()[0]
-    row = db.execute(
-        "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
-        "p.photo_id,p.thumb_path,c.name,CASE WHEN p.device_hash=? THEN 1 ELSE 0 END "
-        "FROM review_tasks t JOIN cat_photos p ON p.photo_id=t.target_id "
-        "JOIN cats c ON c.cat_id=t.claimed_cat_id "
-        "WHERE t.status='pending' AND t.target_type='photo' "
-        "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
-        "ORDER BY CASE WHEN p.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
-        (digest, digest, digest)).fetchone()
-    if row:
-        references, reference_total = review_reference_page(db, row[1])
-        return {"task": {"kind": "photo", "task_id": row[0], "cat_id": row[1],
-                         "votes_for": row[2], "votes_against": row[3], "votes_skip": row[4],
-                         "quorum": row[5], "photo_id": row[6], "cat_name": row[8],
-                         "own": bool(row[9]), "thumb": thumb_data(row[7]),
-                         "references": references, "reference_total": reference_total}, "pending": pending}
-    note = db.execute(
-        "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
-        "r.revision_id,r.text,c.name,COALESCE((SELECT text FROM cat_notes WHERE cat_id=t.claimed_cat_id),''),"
-        "CASE WHEN r.device_hash=? THEN 1 ELSE 0 END "
-        "FROM review_tasks t JOIN cat_note_revisions r ON r.revision_id=t.target_id "
-        "JOIN cats c ON c.cat_id=t.claimed_cat_id "
-        "WHERE t.status='pending' AND t.target_type='note' "
-        "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
-        "ORDER BY CASE WHEN r.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
-        (digest, digest, digest)).fetchone()
-    if note:
-        return {"task": {"kind": "note", "task_id": note[0], "cat_id": note[1],
-                         "votes_for": note[2], "votes_against": note[3], "votes_skip": note[4],
-                         "quorum": note[5], "revision_id": note[6], "cat_name": note[8],
-                         "own": bool(note[10]), "text": note[7], "old_text": note[9], "thumb": "",
-                         "references": []}, "pending": pending}
+    kinds = ("photo", "note", "appeal")
+    if kind is not None and kind not in (*kinds, "overview"):
+        raise ValueError("review kind")
+    excluded = []
+    if kind is not None and viewed is not None:
+        if not isinstance(viewed, list) or len(viewed) > 100 or any(
+                not isinstance(item, str) or not re.fullmatch(r"[a-f0-9]{32}", item) for item in viewed):
+            raise ValueError("viewed tasks")
+        excluded = viewed
+    skip_viewed = " AND t.task_id NOT IN (" + ",".join("?" for _ in excluded) + ") " if excluded else ""
+    if kind is not None:
+        db.execute("BEGIN")
+        category = "CASE WHEN t.target_type='tag' THEN 'photo' ELSE t.target_type END"
+        eligible = (
+            " FROM review_tasks t JOIN cats c ON c.cat_id=t.claimed_cat_id "
+            "WHERE t.status='pending' AND NOT EXISTS (SELECT 1 FROM review_votes v "
+            "WHERE v.task_id=t.task_id AND v.device_hash=?) " + skip_viewed
+        )
+        if kind == "overview":
+            groups = {key: {"count": 0, "names": []} for key in kinds}
+            for key, count in db.execute(f"SELECT {category},COUNT(*)" + eligible + "GROUP BY 1", (digest, *excluded)):
+                if key in groups:
+                    names = db.execute("SELECT c.name" + eligible + f"AND ({category})=? "
+                                       "ORDER BY t.created_at,t.task_id LIMIT 3", (digest, *excluded, key))
+                    groups[key] = {"count": count, "names": [row[0] for row in names]}
+            return {"groups": groups}
+        pending = db.execute("SELECT COUNT(*)" + eligible + f"AND ({category})=?", (digest, *excluded, kind)).fetchone()[0]
+    else:
+        pending = db.execute("SELECT COUNT(*) FROM review_tasks WHERE status='pending' AND target_type!='tag'").fetchone()[0]
+    if kind in (None, "photo"):
+        row = db.execute(
+            "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
+            "p.photo_id,p.thumb_path,c.name,CASE WHEN m.device_hash=? THEN 1 ELSE 0 END,"
+            "m.x,m.y,p.thumb_revision,t.target_type "
+            "FROM review_tasks t JOIN review_photo_targets m ON m.target_id=t.target_id AND m.kind=t.target_type "
+            "JOIN cat_photos p ON p.photo_id=m.photo_id JOIN cats c ON c.cat_id=t.claimed_cat_id "
+            "WHERE t.status='pending' AND (t.target_type='photo' OR (t.target_type='tag' AND ?)) "
+            "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
+            + skip_viewed + "ORDER BY CASE WHEN m.device_hash=? THEN 1 ELSE 0 END,t.created_at,t.task_id LIMIT 1",
+            (digest, kind == "photo", digest, *excluded, digest)).fetchone()
+        if row:
+            references, reference_total = review_reference_page(db, row[1])
+            thumb = thumb_data(row[7])
+            if kind == "photo":
+                thumb = (asset_url("view", row[6], row[12]) or
+                         (webp_data(CAT_DIR / "pending" / "view" / f"{row[6]}.{row[12]}.webp") if row[12] else "")
+                         or thumb)
+            return {"task": {"kind": "photo", "task_id": row[0], "cat_id": row[1],
+                             "votes_for": row[2], "votes_against": row[3], "votes_skip": row[4],
+                             "quorum": row[5], "photo_id": row[6], "cat_name": row[8],
+                             "own": bool(row[9]), "thumb": thumb,
+                             "mark": {"x": row[10], "y": row[11]} if row[10] is not None else None,
+                             "references": references, "reference_total": reference_total}, "pending": pending}
+    if kind in (None, "note"):
+        note = db.execute(
+            "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
+            "r.revision_id,r.text,c.name,COALESCE((SELECT text FROM cat_notes WHERE cat_id=t.claimed_cat_id),''),"
+            "CASE WHEN r.device_hash=? THEN 1 ELSE 0 END "
+            "FROM review_tasks t JOIN cat_note_revisions r ON r.revision_id=t.target_id "
+            "JOIN cats c ON c.cat_id=t.claimed_cat_id "
+            "WHERE t.status='pending' AND t.target_type='note' "
+            "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
+            + skip_viewed + "ORDER BY CASE WHEN r.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
+            (digest, digest, *excluded, digest)).fetchone()
+        if note:
+            return {"task": {"kind": "note", "task_id": note[0], "cat_id": note[1],
+                             "votes_for": note[2], "votes_against": note[3], "votes_skip": note[4],
+                             "quorum": note[5], "revision_id": note[6], "cat_name": note[8],
+                             "own": bool(note[10]), "text": note[7], "old_text": note[9], "thumb": "",
+                             "references": []}, "pending": pending}
+    if kind not in (None, "appeal"):
+        return {"task": None, "pending": pending}
     appeal = db.execute(
         "SELECT t.task_id,t.claimed_cat_id,t.votes_for,t.votes_against,t.votes_skip,t.quorum,"
         "a.appeal_id,a.target_type,a.target_id,a.reason_type,a.detail,c.name,"
         "CASE WHEN a.device_hash=? THEN 1 ELSE 0 END,"
-        "p.thumb_path,p.thumb_revision,a.suggest_name,a.suggest_status "
+        "p.thumb_path,p.thumb_revision,a.suggest_name,a.suggest_status,c.status "
         "FROM review_tasks t JOIN appeals a ON a.appeal_id=t.target_id "
         "JOIN cats c ON c.cat_id=t.claimed_cat_id "
         "LEFT JOIN cat_photos p ON a.target_type='photo' AND p.photo_id=a.target_id "
         "WHERE t.status='pending' AND t.target_type='appeal' "
         "AND NOT EXISTS(SELECT 1 FROM review_votes v WHERE v.task_id=t.task_id AND v.device_hash=?) "
-        "ORDER BY CASE WHEN a.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
-        (digest, digest, digest)).fetchone()
+        + skip_viewed + "ORDER BY CASE WHEN a.device_hash=? THEN 1 ELSE 0 END,t.created_at LIMIT 1",
+        (digest, digest, *excluded, digest)).fetchone()
     if not appeal:
         return {"task": None, "pending": pending}
-    references, reference_total = review_reference_page(db, appeal[1])
+    references, reference_total = review_reference_page(db, appeal[1]) if appeal[7] == "photo" else ([], 0)
     return {"task": {"kind": "appeal", "task_id": appeal[0], "cat_id": appeal[1],
                      "votes_for": appeal[2], "votes_against": appeal[3], "votes_skip": appeal[4],
                      "quorum": appeal[5], "appeal_id": appeal[6], "target_type": appeal[7],
@@ -1860,6 +2058,7 @@ def next_review(db, token):
                      "cat_name": appeal[11], "own": bool(appeal[12]),
                      "thumb": review_thumbnail(appeal[8], appeal[14], appeal[13]),
                      "suggest_name": appeal[15] or "", "suggest_status": appeal[16] or "",
+                     "old_status": appeal[17],
                      "references": references, "reference_total": reference_total}, "pending": pending}
 
 
@@ -1873,8 +2072,8 @@ def review_references(db, token, task_id, offset=0):
     if not task:
         raise ValueError("task")
     try:
-        offset = max(0, min(int(offset or 0), 500))
-    except (TypeError, ValueError):
+        offset = max(0, min(int(offset or 0), 2**31 - 1))
+    except (OverflowError, TypeError, ValueError):
         offset = 0
     references, total = review_reference_page(db, task[0], offset)
     return {"references": references, "total": total, "offset": offset + len(references)}
@@ -1893,7 +2092,8 @@ def apply_appeal_changes(db, ticket):
         return
     target_type, target_id, suggest_name, suggest_status = row
     if target_type == "photo":
-        photo = db.execute("SELECT cat_id FROM cat_photos WHERE photo_id=?", (target_id,)).fetchone()
+        photo = db.execute("SELECT claimed_cat_id FROM review_tasks WHERE target_type='appeal' AND target_id=?",
+                           (ticket,)).fetchone()
         cat_id = photo[0] if photo else ""
     elif target_type == "note":
         note = db.execute("SELECT cat_id FROM cat_note_revisions WHERE revision_id=?", (target_id,)).fetchone()
@@ -1911,15 +2111,25 @@ def apply_appeal_changes(db, ticket):
         db.execute("UPDATE cats SET status=? WHERE cat_id=?", (suggest_status, cat_id))
         log_cat_change(db, cat_id, "status", cat[1], suggest_status, source, "public-review")
     if target_type == "photo":
-        photo = db.execute("SELECT 1 FROM cat_photos WHERE photo_id=? AND cat_id=?",
-                           (target_id, cat_id)).fetchone()
-        if photo:
-            db.execute("UPDATE cat_photos SET status='rejected',reviewed_at=? WHERE photo_id=?",
-                       (iso_now(), target_id))
+        if remove_gallery_photo(db, target_id, cat_id):
             log_cat_change(db, cat_id, "photo_removed", target_id, "", source, "public-review")
         if cat[2]:
             db.execute("UPDATE cats SET cover_path=NULL,cover_revision='' WHERE cat_id=?", (cat_id,))
             log_cat_change(db, cat_id, "cover", cat[2], "", source, "public-review")
+
+
+def approve_photo(db, photo_id):
+    photo = db.execute("SELECT original_path,thumb_revision,browse_revision FROM cat_photos WHERE photo_id=?",
+                       (photo_id,)).fetchone()
+    if not photo:
+        raise ValueError("photo")
+    assets = photo[1:]
+    if not all(revision and (CAT_DIR / "pending" / kind / f"{photo_id}.{revision}.webp").is_file()
+               for kind, revision in zip(("view", "browse"), assets)):
+        assets = photo_assets(photo[0], photo_id, private=True)
+    publish_review_assets(photo_id, assets)
+    db.execute("UPDATE cat_photos SET status='approved',reviewed_at=?,thumb_revision=?,browse_revision=? WHERE photo_id=?",
+               (iso_now(), *assets, photo_id))
 
 
 def vote_review(db, token, task_id, vote):
@@ -1935,8 +2145,9 @@ def vote_review(db, token, task_id, vote):
     if not task or task[0] != "pending":
         raise ValueError("task closed")
     owner_row = None
-    if task[2] == "photo":
-        owner_row = db.execute("SELECT device_hash FROM cat_photos WHERE photo_id=?", (task[1],)).fetchone()
+    if task[2] in ("photo", "tag"):
+        owner_row = db.execute("SELECT device_hash FROM review_photo_targets WHERE kind=? AND target_id=?",
+                               (task[2], task[1])).fetchone()
     elif task[2] == "note":
         owner_row = db.execute("SELECT device_hash FROM cat_note_revisions WHERE revision_id=?",
                                (task[1],)).fetchone()
@@ -1968,21 +2179,22 @@ def vote_review(db, token, task_id, vote):
         db.execute("UPDATE review_tasks SET status=?,decided_at=? WHERE task_id=?",
                    (decision, iso_now(), task_id))
         if target_type == "photo":
-            db.execute("UPDATE cat_photos SET status=?,reviewed_at=? WHERE photo_id=?",
-                       (decision, iso_now(), target))
             if decision == "approved":
-                photo = db.execute("SELECT original_path,thumb_revision,browse_revision "
-                                   "FROM cat_photos WHERE photo_id=?", (target,)).fetchone()
-                if not photo:
-                    raise ValueError("photo")
-                assets = photo[1:]
-                if not all(revision and (CAT_DIR / "pending" / kind / f"{target}.{revision}.webp").is_file()
-                           for kind, revision in zip(("view", "browse"), assets)):
-                    # Pending uploads from before eager generation may lack private assets.
-                    assets = photo_assets(photo[0], target, private=True)
-                publish_review_assets(target, assets)
-                db.execute("UPDATE cat_photos SET thumb_revision=?,browse_revision=? WHERE photo_id=?",
-                           (*assets, target))
+                approve_photo(db, target)
+            else:
+                db.execute("UPDATE cat_photos SET status='rejected',reviewed_at=? WHERE photo_id=?",
+                           (iso_now(), target))
+        elif target_type == "tag":
+            photo_id, status = db.execute(
+                "SELECT p.photo_id,p.status FROM cat_photo_tags t JOIN cat_photos p USING(photo_id) WHERE tag_id=?",
+                (target,)).fetchone()
+            if decision == "approved" and status != "approved":
+                approve_photo(db, photo_id)
+            db.execute("UPDATE cat_photo_tags SET status=? WHERE tag_id=?", (decision, target))
+            if decision == "rejected" and status == "pending" and not db.execute(
+                    "SELECT 1 FROM cat_photo_tags WHERE photo_id=? AND status='pending'", (photo_id,)).fetchone():
+                db.execute("UPDATE cat_photos SET status='rejected',reviewed_at=? WHERE photo_id=?",
+                           (iso_now(), photo_id))
         elif target_type == "note":
             db.execute("UPDATE cat_note_revisions SET status=?,reviewed_at=? WHERE revision_id=?",
                        (decision, iso_now(), target))
@@ -2149,7 +2361,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if route not in ("/v1/stats", "/v1/feedback", "/v1/suggestions", "/admin/review", "/admin/device",
                              "/v1/device", "/v1/cats/photos", "/v1/cats/gallery", "/v1/cats/note",
-                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel", "/v1/cats/submissions", "/v1/cats/photo/cancel", "/v1/admin/cat", "/v1/reviews/references", "/admin/appeals/cancel"):
+                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/cats/photo/tag", "/v1/admin/photo/identities", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel", "/v1/cats/submissions", "/v1/cats/photo/cancel", "/v1/admin/cat", "/v1/reviews/references", "/admin/appeals/cancel"):
                 return self.error(404)
             if not self.app_version_allowed(route): return
             quota = {"/admin/review": 120, "/v1/suggestions": 24, "/v1/cats/photos": 12,
@@ -2221,7 +2433,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = save_cat_photo(db, data.get("token"), data.get("cat_id", ""),
                                             data.get("cat_name", ""), data.get("image", ""),
                                             data.get("caption", ""), data.get("raw") is True,
-                                            data.get("direct") is True)
+                                            data.get("direct") is True, data.get("marks"),
+                                            data.get("unknown_cats") is True)
                 return self.reply(202, result)
             if route == "/v1/cats/submissions":
                 if not isinstance(data, dict): return self.error()
@@ -2308,10 +2521,23 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     result = cat_preview(db, data.get("token"), data.get("photo_id", ""))
                 return self.reply(200, result)
+            if route == "/v1/admin/photo/identities":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = manage_photo_identities(db, data.get("token"), data.get("photo_id"),
+                                                     data.get("cat_ids"), data.get("unknown_cats") is True,
+                                                     data.get("version"))
+                return self.reply(200, result)
+            if route == "/v1/cats/photo/tag":
+                if not isinstance(data, dict): return self.error()
+                with database() as db:
+                    result = suggest_photo_tag(db, data.get("token"), data.get("photo_id"),
+                                               data.get("cat_id"), data.get("mark", {}))
+                return self.reply(202, result)
             if route == "/v1/cats/photo/delete":
                 if not isinstance(data, dict): return self.error()
                 with database() as db:
-                    result = delete_cat_photo(db, data.get("token"), data.get("photo_id", ""))
+                    result = delete_cat_photo(db, data.get("token"), data.get("photo_id", ""), cat_id=data.get("cat_id"))
                 return self.reply(200, result)
             if route == "/v1/cats/like":
                 if not isinstance(data, dict): return self.error()
@@ -2330,7 +2556,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = save_appeal(db, data.get("token"), data.get("target_type", ""),
                                          data.get("target_id", ""), data.get("reason_type", ""),
                                          data.get("detail", ""), data.get("contact", ""),
-                                         data.get("suggest_name", ""), data.get("suggest_status", ""))
+                                         data.get("suggest_name", ""), data.get("suggest_status", ""), data.get("cat_id"))
                 return self.reply(202, result)
             if route == "/v1/appeals/cancel":
                 if not isinstance(data, dict): return self.error()
@@ -2340,7 +2566,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/v1/review/next":
                 if not isinstance(data, dict): return self.error()
                 with database() as db:
-                    result = next_review(db, data.get("token"))
+                    result = next_review(db, data.get("token"), data.get("kind"), data.get("viewed"))
                 return self.reply(200, result)
             if route == "/v1/review/vote":
                 if not isinstance(data, dict): return self.error()

@@ -10,10 +10,12 @@
     reviewTask: null,
     reviewPending: 0,
     reviewMessage: "",
-    reviewReferenceBusy: false,
-    reviewPrefetch: null,
-    reviewPrefetchAt: 0,
-    reviewPrefetchPromise: null,
+    reviewKind: "",
+    reviewGroups: null,
+    reviewTrail: [],
+    reviewReachedEnd: false,
+    reviewAdvancing: false,
+    reviewNeighborRequest: null,
     voteBusy: false,
     uploadStatus: "",
     uploadBusy: false,
@@ -48,6 +50,7 @@
     cacheClearing: false,
     cacheGeneration: 0,
     savingPhoto: false,
+    coverEditor: null,
     ranking: null,
     rankingBusy: false,
     rankingLoading: false,
@@ -62,15 +65,22 @@
     mySubmissionsError: "",
     submissionCancelling: false,
   };
-  const REVIEW_CACHE_MS = 30000;
+  const reviewKinds = {photo: "照片认猫", note: "介绍修改", appeal: "信息纠错"};
   const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
   const MAX_UPLOAD_DIMENSION = 8000;
   const catPageCache = new Map();
   const preloadedCatImages = new Set();
   function clearCatPageCache() { catPageCache.clear(); }
+  function catCover(cat) {
+    const remote = cat.serverCover || "";
+    // The catalog uses /covers/ for a deliberate cover and /view/ for a gallery fallback.
+    if (remote.startsWith("data:image/") || /\/covers\/[^/?#]+\.webp(?:[?#]|$)/i.test(remote)) return remote;
+    return cat.photo || remote;
+  }
+
   function primeCatImages() {
     for (const cat of seed) {
-      const src = cat.photo || cat.serverCover;
+      const src = catCover(cat);
       if (!src || preloadedCatImages.has(src)) continue;
       preloadedCatImages.add(src);
       const image = new Image();
@@ -368,8 +378,8 @@
       cat_id: catId, total: state.galleryTotal[catId], next: state.galleryNext[catId],
       revision: state.galleryRevision[catId],
       note: state.serverNotes[catId] || "",
-      photos: state.gallery[catId].map(({id, url, caption, browse, likes, liked}) =>
-        ({id, url, caption, browse, likes, liked})),
+      photos: state.gallery[catId].map(({id, url, caption, browse, likes, liked, identities, unknownCats}) =>
+        ({id, url, caption, browse, likes, liked, identities, unknownCats})),
     };
     try {
       const db = await galleryDb();
@@ -541,7 +551,7 @@
   }
 
   function photo(cat, className) {
-    const source = cat.photo || cat.serverCover;
+    const source = catCover(cat);
     if (source) return '<img class="' + className + '" src="' + esc(source) + '" alt="' +
       esc(cat.name) + '" loading="' + (className === "cat-thumb" ? "eager" : "lazy") + '" decoding="async">';
     return '<div class="' + className + ' cat-letter">' + icon("cats") + "</div>";
@@ -581,7 +591,6 @@
   };
 
   function listPage() {
-    prefetchReview();
     void prefetchRanking();
     const campus = seed.filter((cat) => cat.status === "campus").length;
     const total = seed.length;
@@ -797,67 +806,103 @@
       ${likes > 0 ? `<span class="cat-like-count">♥ ${likes}</span>` : ""}</button>`;
   }
 
+  function reviewOverview() {
+    const groups = state.reviewGroups;
+    const total = groups && Object.keys(reviewKinds).reduce((n, key) => n + groups[key].count, 0);
+    const cards = groups ? Object.entries(reviewKinds).map(([kind, title]) => {
+      const group = groups[kind];
+      const names = [...new Set(group.names)].join("、");
+      return `<button type="button" class="cat-review-category" data-act="cat-queue-${kind}">
+        <strong>${title}</strong><span>${group.count} 条 ›</span>
+        <small>${esc(names || "暂无待审内容")}</small></button>`;
+    }).join("") : "";
+    return `<section class="cat-page cat-detail">
+      <div class="cat-review-top">${btn("‹ 返回咪咪", "cat-review-back", "cat-review-back")}${btn("公审说明", "cat-review-help", "cat-review-help")}</div>
+      <div class="cat-review-overview-title"><h1>公审</h1>${groups ? `<p>待查看 ${total} 条</p>` : ""}</div>
+      ${cards}${!groups ? `<div class="cat-empty"><strong role="status">${esc(state.reviewMessage || "正在读取待审内容…")}</strong>
+      ${state.reviewMessage ? btn("重试", "cat-review-retry") : ""}</div>` : ""}</section>`;
+  }
+
   function reviewPage() {
-    const head = `<div class="cat-review-top">${btn("‹ 返回咪咪", "cat-review-back", "cat-review-back")}<button type="button" class="cat-review-help" data-act="cat-review-help">公审说明</button></div>`;
+    const head = `<div class="cat-review-top">${btn("‹ 返回公审", "cat-review-back", "cat-review-back")}<button type="button" class="cat-review-help" data-act="cat-review-help">公审说明</button></div>`;
     const task = state.reviewTask;
     if (!task) {
-      const message = state.reviewLoading ? "正在加载待审内容…" : state.reviewMessage || "暂时没有待审内容";
-      const button = state.reviewLoading ? "" : state.reviewMessage
-        ? btn("重试", "cat-review-retry") : btn("去看猫", "cat-review-back");
+      const message = state.reviewLoading ? "正在加载待审内容…" : state.reviewMessage || (state.reviewAdvancing ? "正在加载下一条…" : `没有待查看的${reviewKinds[state.reviewKind]}`);
+      const button = state.reviewLoading || state.reviewAdvancing ? "" : state.reviewMessage
+        ? btn("重试", "cat-review-retry") : btn("返回公审", "cat-review-back");
       return `<section class="cat-page cat-detail">${head}
         <div class="cat-empty" role="status"><strong>${esc(message)}</strong>${button}</div></section>`;
     }
+    return `<section class="cat-page cat-detail cat-review-page">${head}
+      ${swipeViewport(reviewCard(task), false, " cat-review-swipe")}</section>`;
+  }
+
+  function reviewCard(task) {
+    const index = state.reviewTrail.indexOf(task);
+    const canBrowse = state.reviewPending > 1 || state.reviewTrail.length > 1;
+    const last = index === state.reviewTrail.length - 1 &&
+      (state.reviewReachedEnd || state.reviewPending <= state.reviewTrail.length);
+    const hint = state.reviewAdvancing ? "正在加载下一条…"
+      : last ? "已到最后一条 · 右滑返回上一条"
+      : index === 0 ? "左滑看下一条 · 滑过表示暂不表态" : "左右滑动浏览 · 滑过表示暂不表态";
     const note = task.kind === "note";
     const appeal = task.kind === "appeal";
     const own = !!task.own;
-    const voteDisabled = state.reviewLoading || state.voteBusy || own;
-    const heading = appeal ? "这条纠错成立吗？" : note ? "这条介绍可以发布吗？" : "这张是它吗？";
-    const reference = reviewReference(task);
-    const references = Array.isArray(task.references) && task.references.length
-      ? task.references
-      : (reference ? [{photo_id: "", thumb: reference}] : []);
+    const voteDisabled = state.reviewLoading || state.reviewAdvancing || state.voteBusy || own;
+    const heading = appeal ? "这条纠错成立吗？" : note ? "是否采用这段介绍？"
+      : task.mark ? "标记的这只猫身份正确吗？" : "照片里有这只猫吗？";
     const reasonLabel = {
       name: "名字或别名有误", photo: "照片不是这只猫", status: "状态有误",
       duplicate: "重复档案", copyright: "侵权或不想展示", other: "其他",
     }[task.reason_type] || "信息有误";
-    const referenceGrid = references.length
-      ? `<div class="cat-review-reference-grid">${references.map((item, index) =>
-          photoButton(item.thumb, "查看档案参考照 " + (index + 1), "cat-review-reference-" + index)).join("")}</div>`
-      : '<p class="cat-review-empty-ref">暂无参考照片</p>';
-    const moreReferences = Number(task.reference_total || 0) > references.length
-      ? `<button type="button" class="cat-review-more" data-act="cat-review-more-references"${state.reviewReferenceBusy ? " disabled" : ""}>${state.reviewReferenceBusy ? "正在加载…" : "更多参考照"}</button>` : "";
     const compare = `<div class="cat-review-compare">
       <div class="cat-review-main"><span class="cat-review-label">${appeal ? "被反馈照片" : "待审照片"}</span>
-        ${task.thumb ? photoButton(task.thumb, "查看待审照片", "cat-review-photo-0", "cat-review-main-photo", true) : '<p class="cat-review-empty-ref">没有随附照片</p>'}
+        ${task.thumb ? (task.mark
+          ? `<button type="button" class="cat-review-marked" data-act="cat-review-photo-0" aria-label="查看标记的猫">
+            ${markedPhoto(task.thumb, [{...task.mark, name: task.cat_name}])}</button>`
+          : photoButton(task.thumb, "查看待审照片", "cat-review-photo-0", "cat-review-main-photo", true)) : '<p class="cat-review-empty-ref">没有随附照片</p>'}
       </div>
-      <div class="cat-review-refs"><div class="cat-review-label">档案参考照 <em>${references.length}/${Number(task.reference_total || references.length)}</em>${moreReferences}</div>${referenceGrid}</div>
+      <div class="cat-review-refs">${reviewReferenceRail(task)}</div>
     </div>`;
+    const correction = appeal ? `<dl class="cat-review-correction">
+      <div><dt>问题类型</dt><dd>${esc(reasonLabel)}</dd></div>
+      ${task.suggest_name ? `<div><dt>建议名称</dt><dd class="cat-review-change">${esc(task.suggest_name)}</dd></div>` : ""}
+      ${task.suggest_status ? `<div><dt>建议状态</dt><dd class="cat-review-change">
+        <span>${esc(statusLabel[task.old_status] || task.old_status || "待确认")}</span>
+        <span aria-hidden="true">→</span>
+        <strong>${esc(statusLabel[task.suggest_status] || task.suggest_status)}</strong>
+      </dd></div>` : ""}
+      <div><dt>提交说明</dt><dd>${esc(task.detail || "未填写")}</dd></div>
+    </dl>` : "";
     const body = note
-      ? '<div class="cat-note-diff"><div><span class="cat-kicker">原介绍</span><p>' + esc(task.old_text || "暂无介绍") +
-        '</p></div><div><span class="cat-kicker">建议改为</span><p>' + esc(task.text || "") + "</p></div></div>"
-      : compare;
-    const queue = state.reviewPending > 1
-      ? `<span class="cat-review-queue">还有 ${state.reviewPending} 条</span>` : "";
-    const side = `<div class="cat-review-side">${queue}
-      ${appeal ? `<p><span>问题</span>${esc(reasonLabel)}</p>
-        <p><span>说明</span>${esc(task.detail || "未填写")}</p>
-        ${task.suggest_name ? `<p><span>正确名字</span>${esc(task.suggest_name)}</p>` : ""}
-        ${task.suggest_status ? `<p><span>正确状态</span>${esc(statusLabel[task.suggest_status] || task.suggest_status)}</p>` : ""}` : ""}</div>`;
-    return '<section class="cat-page cat-detail cat-review-page">' + head +
-      '<div class="cat-review-card"><div class="cat-review-head"><div>' +
-      '<span class="cat-kicker">' + (appeal ? "信息纠错" : note ? "介绍修改" : "照片公审") + '</span>' +
-      '<h2>' + esc(task.cat_name) + '</h2><p>' + heading + '</p></div>' + side + '</div>' + body +
-      '<div class="cat-review-meta"><span>确认 <strong>' + Number(task.votes_for || 0) + '</strong></span>' +
-      '<span>否定 <strong>' + Number(task.votes_against || 0) + '</strong></span>' +
-      '<span>待审 <strong>' + state.reviewPending + '</strong></span></div>' +
+      ? `<div class="cat-note-diff">
+          <div><h3>原介绍</h3><p>${esc(task.old_text || "暂无介绍")}</p></div>
+          <div><h3>建议改为</h3><p>${esc(task.text || "")}</p></div>
+        </div>`
+      : correction + (!appeal || task.target_type === "photo" ? compare : "");
+    return `<article class="cat-review-card" tabindex="0">
+        <div class="cat-review-head">
+          <div class="cat-review-heading">
+            <span class="cat-kicker">${reviewKinds[state.reviewKind]}</span>
+            <h2>${esc(task.cat_name)}</h2>
+          </div>
+          <span class="cat-review-queue">待审 ${state.reviewPending} 条</span>
+          <p>${heading}</p>
+        </div>${body}` +
       (own ? '<p class="cat-review-message" role="status">这是你提交的内容，可以查看，不能投票。</p>' : "") +
       (appeal && own ? '<button type="button" class="cat-review-cancel" data-act="cat-review-cancel-appeal">撤销这条纠错</button>' : "") +
-      '<div class="cat-review-actions"><button type="button" class="cat-vote yes" data-act="cat-vote-yes"' + (voteDisabled ? " disabled" : "") + '>' + (appeal ? "确认有问题" : note ? "可以发布" : "是这只") + '</button>' +
-      '<button type="button" class="cat-vote no" data-act="cat-vote-no"' + (voteDisabled ? " disabled" : "") + '>' + (appeal ? "没有问题" : note ? "不通过" : "不是这只") + '</button>' +
-      '<button type="button" class="cat-vote skip" data-act="cat-vote-skip"' + (voteDisabled ? " disabled" : "") + '>跳过</button></div>' +
+      (!own ? '<div class="cat-review-actions"><button type="button" class="cat-vote yes" data-act="cat-vote-yes"' + (voteDisabled ? " disabled" : "") + '>' + (appeal ? "同意更正" : note ? "同意修改" : task.mark ? "身份正确" : "有这只猫") + '</button>' +
+      '<button type="button" class="cat-vote no" data-act="cat-vote-no"' + (voteDisabled ? " disabled" : "") + '>' + (appeal ? "保留原信息" : note ? "保留原文" : task.mark ? "身份有误" : "没有这只猫") + "</button></div>" : "") +
+      (canBrowse || state.reviewAdvancing ? `<div class="cat-review-navigation">
+        <button type="button" class="cat-review-arrow" data-act="cat-review-prev" aria-label="上一条"
+          ${index <= 0 || state.reviewAdvancing || state.voteBusy ? "disabled" : ""}>‹</button>
+        <p class="cat-review-browse-hint" role="status">${hint}</p>
+        <button type="button" class="cat-review-arrow" data-act="cat-review-next" aria-label="下一条"
+          ${last || state.reviewAdvancing || state.voteBusy ? "disabled" : ""}>›</button>
+      </div>` : "") +
       (state.reviewLoading ? '<p class="cat-review-message" role="status">正在核对待审状态…</p>' : "") +
       (state.reviewMessage ? '<p class="cat-review-message" role="status">' + esc(state.reviewMessage) + "</p>" : "") +
-      '</div></section>';
+      '</article>';
   }
 
   function description(cat) {
@@ -866,7 +911,7 @@
   }
 
   function detailCover(cat, gallery) {
-    const cover = cat.photo || cat.serverCover;
+    const cover = catCover(cat);
     const url = cover || state.detailPreview || gallery[0]?.url;
     const className = "cat-detail-photo" + (cover || state.detailPreview ? "" : " cat-cover-fallback");
     return url ? photoButton(url, "查看" + cat.name + "的封面", "cat-view-cover-photo", className, true)
@@ -1053,14 +1098,11 @@
   }
 
   function page() {
-    const reviewMode = state.mode === "review";
-    document.documentElement.classList.toggle("cat-review-lock", reviewMode);
-    document.body.classList.toggle("cat-review-lock", reviewMode);
-    if (reviewMode) window.scrollTo(0, 0);
     if (!state.cacheClearing && !$("main").querySelector(".cat-page")) {
       state.catalogCleared = false;
       if (Date.now() - state.catalogAt >= 60000) queueMicrotask(loadCatalog);
     }
+    if (state.mode === "review-overview") return reviewOverview();
     if (state.mode === "review") return reviewPage();
     if (state.mode === "about") return aboutPage();
     if (state.mode === "mine") return minePage();
@@ -1075,72 +1117,103 @@
     return detailPage();
   }
 
-  function reviewCacheFresh() {
-    return state.reviewPrefetch && Date.now() - state.reviewPrefetchAt < REVIEW_CACHE_MS;
+  function reviewReferences(task) {
+    return (task.references || []).filter(reference => reference.thumb);
   }
 
-  function requestReview() {
-    if (state.reviewPrefetchPromise) return state.reviewPrefetchPromise;
-    const request = service("reviewNext", {token: device.token}).then(reply => {
-      if (state.reviewPrefetchPromise === request) {
-        state.reviewPrefetch = reply;
-        state.reviewPrefetchAt = Date.now();
-        const url = reply?.task?.thumb;
-        if (url && !url.startsWith("data:")) {
-          const image = new Image();
-          image.src = url;
-        }
-      }
-      return reply;
-    }).finally(() => {
-      if (state.reviewPrefetchPromise === request) state.reviewPrefetchPromise = null;
-    });
-    state.reviewPrefetchPromise = request;
-    return request;
+  function reviewReferenceOffset(task) {
+    return task.referenceOffset ?? (task.references || []).length;
   }
 
-  function prefetchReview() {
-    if (!reviewCacheFresh()) requestReview().catch(() => {});
+  function hasMoreReviewReferences(task) {
+    return reviewReferenceOffset(task) < Number(task.reference_total || 0);
   }
 
-  async function loadMoreReviewReferences() {
-    const task = state.reviewTask;
-    if (!task || state.reviewLoading || state.reviewReferenceBusy) return;
-    if (Array.isArray(task.references) && task.references.length >= Number(task.reference_total || 0)) return;
-    state.reviewReferenceBusy = true;
-    render();
-    try {
-      const reply = await service("reviewReferences", {
-        token: device.token, task_id: task.task_id, offset: Array.isArray(task.references) ? task.references.length : 0,
-      });
-      if (state.reviewTask !== task) return;
-      task.references = (task.references || []).concat(reply?.references || []);
-      task.reference_total = Number(reply?.total) || task.reference_total;
-    } catch (error) {
-      if (state.reviewTask === task) state.reviewMessage = error?.message || "参考照加载失败。";
-    } finally {
-      if (state.reviewTask === task) {
-        state.reviewReferenceBusy = false;
-        if (tab === "cats" && state.mode === "review") render();
-      }
+  function reviewReferenceRail(task) {
+    const references = reviewReferences(task);
+    const fallback = !references.length && !task.reference_total ? reviewReference(task) : "";
+    const visible = fallback ? [{thumb: fallback}] : references;
+    const label = `<div class="cat-review-label">${esc(task.cat_name)}的参考照
+      <em>${visible.length}/${Number(task.reference_total || visible.length)}</em></div>`;
+    if (!visible.length && !hasMoreReviewReferences(task)) {
+      return label + '<p class="cat-review-empty-ref">暂无参考照片</p>';
     }
+    const items = visible.map((item, index) =>
+      photoButton(item.thumb, "查看档案参考照 " + (index + 1), "cat-review-reference-" + index)).join("");
+    const more = hasMoreReviewReferences(task) ? `<button type="button" class="cat-review-more"
+      data-act="cat-review-more-references" ${task.referenceRequest ? "disabled" : ""}>${task.referenceRequest
+        ? "正在加载…" : task.referenceError ? "加载失败，重试" : "更多参考照"}</button>` : "";
+    return label + `<div class="cat-review-reference-grid" aria-label="参考照，可横向滑动">${items}${more}</div>`;
   }
 
-  async function openReview() {
+  function refreshReviewReferences(task) {
+    if (state.reviewTask !== task || tab !== "cats") return;
+    const container = $("main").querySelector(".cat-review-swipe .swipe-current .cat-review-refs");
+    if (!container) return;
+    const left = container.querySelector(".cat-review-reference-grid")?.scrollLeft || 0;
+    container.innerHTML = reviewReferenceRail(task);
+    const rail = container.querySelector(".cat-review-reference-grid");
+    if (rail) rail.scrollLeft = left;
+  }
+
+  function loadMoreReviewReferences(task = state.reviewTask) {
+    if (!task || !hasMoreReviewReferences(task)) return;
+    if (task.referenceRequest) return task.referenceRequest;
+    const offset = reviewReferenceOffset(task);
+    task.referenceError = false;
+    task.referenceRequest = service("reviewReferences", {token: device.token, task_id: task.task_id, offset})
+      .then(reply => {
+        if (!Array.isArray(reply?.references) || !Number.isInteger(reply.offset) || reply.offset < offset) {
+          throw new Error("review references");
+        }
+        const items = task.references || [];
+        const seen = new Set(items.map(item => item.photo_id));
+        task.references = items.concat(reply.references.filter(item => !seen.has(item.photo_id)));
+        task.referenceOffset = reply.offset;
+        task.reference_total = reply.offset === offset ? offset : Number(reply.total) || 0;
+      })
+      .catch(() => { task.referenceError = true; })
+      .finally(() => {
+        task.referenceRequest = null;
+        refreshReviewReferences(task);
+      });
+    const button = $("main").querySelector(".cat-review-more");
+    if (button && state.reviewTask === task) {
+      button.disabled = true;
+      button.textContent = "正在加载…";
+    }
+    return task.referenceRequest;
+  }
+
+  async function openReview(kind = state.reviewKind) {
     const request = ++state.reviewRequest;
-    state.mode = "review";
+    state.reviewKind = kind;
+    state.mode = kind ? "review" : "review-overview";
     state.reviewMessage = "";
-    state.reviewReferenceBusy = false;
-    state.reviewTask = state.reviewPrefetch?.task || null;
-    state.reviewPending = Number(state.reviewPrefetch?.pending) || 0;
-    state.reviewLoading = !reviewCacheFresh();
+    state.reviewTask = null;
+    state.reviewTrail = [];
+    state.reviewReachedEnd = false;
+    state.reviewAdvancing = false;
+    state.reviewNeighborRequest = null;
+    state.reviewGroups = null;
+    state.reviewPending = 0;
+    state.reviewLoading = true;
     render();
-    if (!state.reviewLoading) return;
+    window.scrollTo(0, 0);
+    animatePageEntry("cats");
     try {
-      const reply = await requestReview();
+      const reply = await service("reviewNext", {token: device.token, kind: kind || "overview"});
       if (state.reviewRequest !== request) return;
-      state.reviewTask = reply?.task || null;
-      state.reviewPending = Number(reply?.pending) || 0;
+      if (kind) {
+        if (reply?.task && reply.task.kind !== kind) throw new Error("review category mismatch");
+        state.reviewTask = reply?.task || null;
+        if (state.reviewTask) state.reviewTrail.push(state.reviewTask);
+        state.reviewPending = Number(reply?.pending) || 0;
+      } else {
+        if (!Object.keys(reviewKinds).every(key => Number.isInteger(reply?.groups?.[key]?.count)
+            && Array.isArray(reply.groups[key].names))) throw new Error("review overview unavailable");
+        state.reviewGroups = reply.groups;
+      }
     } catch (error) {
       if (state.reviewRequest !== request) return;
       state.reviewMessage = error?.message === "当前安装包还未配置服务" ?
@@ -1151,38 +1224,135 @@
       if (state.reviewRequest === request) {
         state.reviewLoading = false;
         if (tab === "cats") render();
+        warmReviewNeighbor();
       }
     }
   }
 
-  async function vote(value) {
-    if (!state.reviewTask || state.reviewLoading || state.voteBusy) return;
-    if (state.reviewTask.own) {
-      notice("这是你提交的内容，可以查看，不能投票");
-      return;
+  function showReviewTask(task, direction) {
+    state.reviewTask = task;
+    state.reviewMessage = "";
+    if (tab !== "cats") return;
+    render();
+    window.scrollTo(0, 0);
+    animatePageEntry("cats", {target: $("main").querySelector(".cat-review-card") || $("main"), direction});
+    warmReviewNeighbor();
+  }
+
+  function fetchReviewNeighbor() {
+    if (state.reviewNeighborRequest) return state.reviewNeighborRequest;
+    const generation = state.reviewRequest;
+    const kind = state.reviewKind;
+    const viewed = state.reviewTrail.slice(-100).map(task => task.task_id);
+    const request = service("reviewNext", {token: device.token, kind, viewed}).then(reply => {
+      if (state.reviewRequest !== generation) return null;
+      const task = reply?.task;
+      if (task && task.kind !== kind) throw new Error("review category mismatch");
+      if (!task || state.reviewTrail.some(item => item.task_id === task.task_id)) {
+        state.reviewReachedEnd = true;
+        return null;
+      }
+      state.reviewTrail.push(task);
+      return task;
+    }).finally(() => {
+      if (state.reviewNeighborRequest === request) state.reviewNeighborRequest = null;
+    });
+    state.reviewNeighborRequest = request;
+    return request;
+  }
+
+  function warmReviewNeighbor() {
+    if (tab !== "cats" || state.mode !== "review" || !state.reviewTask ||
+        state.reviewLoading || state.reviewAdvancing || state.reviewReachedEnd ||
+        state.reviewPending <= state.reviewTrail.length ||
+        state.reviewTask !== state.reviewTrail[state.reviewTrail.length - 1]) return;
+    fetchReviewNeighbor().then(task => {
+      if (task && tab === "cats") queueSwipePreparation();
+    }).catch(() => {});
+  }
+
+  async function loadNextReviewTask() {
+    const request = state.reviewRequest;
+    state.reviewAdvancing = true;
+    state.reviewMessage = "";
+    render();
+    try {
+      const task = await fetchReviewNeighbor();
+      if (state.reviewRequest !== request || !task) return;
+      state.reviewAdvancing = false;
+      showReviewTask(task, 1);
+    } catch (error) {
+      if (state.reviewRequest === request) state.reviewMessage = error?.message || "暂时无法加载下一条。";
+    } finally {
+      if (state.reviewRequest === request && state.reviewAdvancing) {
+        state.reviewAdvancing = false;
+        if (tab === "cats") render();
+      }
     }
+  }
+
+  function reviewSwipePage(direction) {
+    if (state.mode !== "review" || !state.reviewTask ||
+        state.reviewLoading || state.reviewAdvancing || state.voteBusy) return null;
+    const task = state.reviewTrail[state.reviewTrail.indexOf(state.reviewTask) + direction];
+    return task ? {action: task.task_id, html: reviewCard(task)} : null;
+  }
+
+  function commitReviewSwipe(taskId) {
+    const task = state.reviewTrail.find(item => item.task_id === taskId);
+    if (!task || state.mode !== "review") return false;
+    state.reviewTask = task;
+    state.reviewMessage = "";
+    warmReviewNeighbor();
+    return true;
+  }
+
+  function browseReview(direction) {
+    if (!state.reviewTask || state.mode !== "review" || state.reviewAdvancing || state.voteBusy) return;
+    if (selectReviewSwipe(direction)) return;
+    if (direction > 0 && !state.reviewReachedEnd && state.reviewPending > state.reviewTrail.length) {
+      void loadNextReviewTask();
+    }
+  }
+
+  async function vote(value) {
+    const task = state.reviewTask;
+    if (!task || task.own || state.reviewLoading || state.reviewAdvancing || state.voteBusy) return;
     state.voteBusy = true;
     state.reviewMessage = "";
-    const task = state.reviewTask;
     const request = state.reviewRequest;
     render();
     try {
       const reply = await service("reviewVote", {
         token: device.token, task_id: task.task_id, vote: value,
       });
-      state.reviewPrefetch = null;
-      state.reviewPrefetchAt = 0;
-      state.reviewPrefetchPromise = null;
-      if (state.reviewRequest !== request) return;
+      if (state.reviewRequest !== request) {
+        if (state.mode === "review-overview") openReview("");
+        return;
+      }
       notice(reply?.decision === "approved" ? "已通过，感谢确认。" :
-        reply?.decision === "rejected" ? "已否决，感谢纠错。" : value === "skip" ? "已跳过" : "已记录");
-      if (tab === "cats") openReview();
-      else state.reviewTask = null;
+        reply?.decision === "rejected" ? "已否决，感谢纠错。" : "已记录");
+      const index = state.reviewTrail.indexOf(task);
+      state.reviewTrail.splice(index, 1);
+      state.reviewPending = Math.max(0, state.reviewPending - 1);
+      state.voteBusy = false;
+      const next = state.reviewTrail[index];
+      const previous = state.reviewTrail[index - 1];
+      if (next) showReviewTask(next, 1);
+      else if (!state.reviewReachedEnd && state.reviewPending > state.reviewTrail.length) {
+        state.reviewTask = previous || null;
+        void loadNextReviewTask();
+      } else showReviewTask(previous || null, previous ? -1 : 0);
     } catch (error) {
-      if (state.reviewRequest === request) state.reviewMessage = error?.message || "投票失败，请稍后重试。";
+      if (state.reviewRequest === request) {
+        state.reviewMessage = error?.message || "投票失败，请稍后重试。";
+        if (tab === "cats") {
+          state.voteBusy = false;
+          render();
+        }
+      }
     } finally {
       state.voteBusy = false;
-      if (tab === "cats" && state.mode === "review") render();
     }
   }
 
@@ -1202,8 +1372,8 @@
     } catch {}
   }
 
-  function openCatSheet(title, body, actions) {
-    $("sheet").innerHTML = `<div class="cat-sheet">
+  function openCatSheet(title, body, actions, className = "") {
+    $("sheet").innerHTML = `<div class="cat-sheet ${className}">
       <div class="cat-panel-head"><h2>${esc(title)}</h2>
         <button type="button" class="sheet-close" data-act="close" aria-label="关闭"><span aria-hidden="true">×</span></button></div>
       ${body}<p class="cat-form-status" role="status"></p><div class="cat-sheet-actions">${actions}</div></div>`;
@@ -1217,25 +1387,100 @@
     form.setAttribute("aria-busy", String(busy));
   }
 
-  function previewUpload(file, direct = false) {
-    const cat = seed.find((item) => item.id === state.open);
+  function markedPhoto(url, identities) {
+    return `<span class="cat-marked-photo"><img src="${esc(url)}" alt="照片">${identities
+      .filter(mark => Number.isFinite(mark.x) && Number.isFinite(mark.y))
+      .map(mark => `<span class="cat-photo-pin" style="--pin-x:${mark.x * 100}%;--pin-y:${mark.y * 100}%"
+        aria-label="${esc(mark.name)}"><span>${esc(mark.name)}</span></span>`).join("")}</span>`;
+  }
+
+  function catIdentityPicker(cats, action) {
+    return `<div class="cat-identity-picker" role="group" aria-label="照片里的猫咪">${cats.map(cat =>
+      `<button type="button" class="cat-identity-option" data-act="${action}${esc(cat.id)}"
+        data-cat-id="${esc(cat.id)}" aria-pressed="false">
+        ${photo(cat, "cat-identity-avatar")}
+        <span class="cat-identity-name">${esc(cat.name)}</span><span class="cat-identity-order" aria-hidden="true"></span>
+      </button>`).join("")}</div>`;
+  }
+
+  function updateCatIdentityPicker(form, selected) {
+    for (const tile of form.querySelectorAll(".cat-identity-option")) {
+      const index = selected.indexOf(tile.dataset.catId);
+      tile.setAttribute("aria-pressed", String(index >= 0));
+      tile.querySelector(".cat-identity-order").textContent = index >= 0 ? String(index + 1) : "";
+    }
+  }
+
+  function updateUploadChoices(form, upload) {
+    for (const mode of form.querySelectorAll(".cat-upload-mode button")) {
+      mode.setAttribute("aria-pressed", String(mode.dataset.mode === upload.mode));
+    }
+    const group = form.querySelector(".cat-upload-group");
+    group.hidden = upload.mode === "single";
+    form.classList.toggle("cat-photo-upload-multiple", !group.hidden);
+    form.querySelector(".cat-upload-current").hidden = !group.hidden;
+    group.querySelector(".cat-upload-count").textContent = `已选 ${upload.selected.length} 只`;
+    group.querySelector("#cat-upload-unknown").setAttribute("aria-pressed", String(upload.unknownCats));
+    updateCatIdentityPicker(group, upload.selected);
+  }
+
+  async function previewUpload(file, direct = false) {
+    const cat = seed.find(item => item.id === state.open);
     if (!cat || state.uploadBusy) return;
     if (file.size > MAX_UPLOAD_BYTES) {
       notice("照片不能超过 20MB，请重新拍摄或选择");
       return;
     }
-    if (state.upload) URL.revokeObjectURL(state.upload.url);
-    const url = URL.createObjectURL(file);
-    state.upload = {cat, url, direct};
-    openCatSheet(direct ? "发布照片 · " + cat.name : "投稿给" + cat.name,
-      `<img class="cat-upload-preview" src="${esc(url)}" alt="照片预览">
-        <p>授权照片可用于档案和识别训练。${direct ? "发布后立即在相册公开。" : "通过公审后公开展示。"}</p>
-        <label class="cat-field">拍摄区域
+    const previous = state.upload;
+    const upload = {cat, direct, mode: "single", selected: [cat.id], unknownCats: false};
+    state.upload = upload;
+    try {
+      upload.url = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const preview = new Image();
+      preview.src = upload.url;
+      await preview.decode();
+    } catch {
+      if (state.upload === upload) state.upload = previous;
+      notice("读不到这张照片，请重选。");
+      return;
+    }
+    if (state.upload !== upload || state.open !== cat.id) return;
+    const cats = [cat, ...seed.filter(item => item.id !== cat.id && !item.id.startsWith("cat-multi"))];
+    openCatSheet(direct ? "发布照片" : "照片投稿",
+      `<div class="cat-upload-main">
+        <div class="cat-upload-summary">
+          <img class="cat-upload-preview" src="${esc(upload.url)}" alt="所选照片">
+          <div class="cat-upload-type">
+            <h3>照片里有几只猫？</h3>
+            <div class="cat-upload-mode" role="group" aria-label="猫咪数量">
+              <button type="button" data-mode="single" data-act="cat-upload-single">单只</button>
+              <button type="button" data-mode="multiple" data-act="cat-upload-multiple">多只</button>
+            </div>
+            <p class="cat-upload-current">投稿给 <strong>${esc(cat.name)}</strong></p>
+          </div>
+        </div>
+        <div class="cat-upload-group" hidden>
+          <div class="cat-upload-picker-heading"><h3>选择认识的猫咪</h3><span class="cat-upload-count"></span></div>
+          ${catIdentityPicker(cats, "cat-upload-pick-")}
+          <button type="button" id="cat-upload-unknown" class="cat-upload-unknown" data-act="cat-upload-unknown" aria-pressed="false">
+            <span aria-hidden="true" class="cat-upload-unknown-check"></span>还有猫咪待确认
+          </button>
+        </div>
+        <section class="cat-upload-location">
+          <h3>拍摄区域</h3>
           ${choiceGroup("cat-upload-location", [["东区", "东区"], ["中区", "中区"], ["西区", "西区"]], "东区")}
-        </label>
-        <input id="cat-repick-input" type="file" accept="image/*" hidden>`,
+        </section>
+        <p class="cat-upload-consent">授权照片可用于档案和识别训练。${direct ? "发布后立即公开。" : "通过公审后公开展示。"}</p>
+        <input id="cat-repick-input" type="file" accept="image/*" hidden>
+      </div>`,
       btn("重选", "cat-repick", "cat-action ghost") +
-      btn(direct ? "直接发布" : "提交公审", "cat-confirm-upload", "cat-action"));
+      btn(direct ? "直接发布" : "提交公审", "cat-confirm-upload", "cat-action"), "cat-upload-sheet cat-photo-upload");
+    updateUploadChoices($("sheet").querySelector(".cat-upload-sheet"), upload);
   }
 
   function jpegBytes(dataUrl) {
@@ -1274,21 +1519,32 @@
 
   async function uploadPhoto() {
     if (!state.upload || state.uploadBusy) return;
-    const {cat, url, direct} = state.upload;
-    if (direct && device.role !== "admin") return;
-    const form = $("sheet").querySelector(".cat-sheet");
+    const upload = state.upload;
+    const {cat, url, direct, mode, selected} = upload;
+    if (!url || (direct && device.role !== "admin")) return;
+    const form = $("sheet").querySelector(".cat-upload-sheet");
+    if (!form) return;
+    const unknownCats = mode === "multiple" && upload.unknownCats;
+    const catIds = mode === "single" ? [cat.id] : selected;
+    if (!catIds.length || (catIds.length < 2 && mode === "multiple" && !unknownCats)) {
+      formBusy(form, false, "请选择至少两只猫，或选择一只并勾选「还有猫咪待确认」。");
+      return;
+    }
+    const primary = seed.find(item => item.id === catIds[0]);
+    if (!primary) return;
     state.uploadBusy = true;
     formBusy(form, true, direct ? "正在直接发布…" : "正在压缩并提交…");
     try {
       const location = choiceValue("cat-upload-location") || "东区";
+      const marks = catIds.slice(1).map(cat_id => ({cat_id}));
       const reply = await service("catUpload", {
-        token: device.token, cat_id: cat.id, cat_name: cat.name,
+        token: device.token, cat_id: primary.id, cat_name: primary.name,
         caption: "拍摄区域：" + location, image: await compressedCatPhoto(url), raw: true,
-        direct,
+        direct, marks, unknown_cats: unknownCats,
       });
       const published = reply?.status === "approved";
       const message = published ? "已直接发布。" : "已提交，等待公审。";
-      recordActivity(cat, "照片投稿", message);
+      recordActivity(primary, "照片投稿", message);
       state.mySubmissions = null;
       if (form.isConnected) {
         openCatSheet(published ? "已发布" : "已提交公审",
@@ -1359,6 +1615,8 @@
           caption: item.caption || "",
           likes: Number(item.likes) || 0,
           liked: !!item.liked,
+          identities: item.identities || [],
+          unknownCats: !!item.unknown_cats,
         }));
         const total = Number(reply.total) || 0;
         const next = reply.next_cursor || null;
@@ -1437,9 +1695,12 @@
         const browse = item.browse || item.view || "";
         const likes = Number(item.likes) || 0;
         const liked = !!item.liked;
-        return existing?.url === item.thumb && existing.caption === caption && existing.browse === browse
-          ? (likes === existing.likes && liked === existing.liked ? existing : {...existing, likes, liked})
-          : {url: item.thumb, browse, id: item.photo_id, caption, likes, liked};
+        const identities = item.identities || [];
+        const unknownCats = !!item.unknown_cats;
+        if (existing?.url === item.thumb && existing.caption === caption && existing.browse === browse &&
+            likes === existing.likes && liked === existing.liked && unknownCats === existing.unknownCats &&
+            JSON.stringify(identities) === JSON.stringify(existing.identities)) return existing;
+        return {url: item.thumb, browse, id: item.photo_id, caption, likes, liked, identities, unknownCats};
       });
       const total = Number(reply.total) || 0;
       const next = reply.next_cursor || null;
@@ -1681,7 +1942,7 @@
     formBusy(form, true, "正在提交…");
     try {
       const reply = await service("catAppeal", {
-        token: device.token, target_type: target.dataset.type, target_id: target.value,
+        token: device.token, target_type: target.dataset.type, target_id: target.value, cat_id: cat.id,
         reason_type: choiceValue("cat-appeal-reason") || "other",
         detail: document.getElementById("cat-appeal-detail").value, contact: "",
         suggest_name: document.getElementById("cat-appeal-name")?.value || "",
@@ -1762,11 +2023,9 @@
     try {
       await service("catAppealCancel", { token: device.token, ticket: task.appeal_id });
       removeActivityTicket(task.appeal_id);
-      state.reviewPrefetch = null;
-      state.reviewPrefetchAt = 0;
       closeSheet();
       notice("已撤销这条纠错");
-      openReview();
+      if (state.reviewTask === task) openReview();
     } catch (error) {
       openCatSheet("取消失败", '<p>这条纠错可能已经被处理，或网络暂时不可用。</p>',
         btn("重试", "cat-review-cancel-appeal", "cat-action ghost"));
@@ -1881,10 +2140,13 @@
       </div>
       <div class="cat-viewer-menu" hidden>
         <button type="button" data-act="cat-view-save">保存原图</button>
-        ${view.allowAppeal ? '<button type="button" data-act="cat-view-appeal">照片有误</button>' : ""}
+        ${view.allowAppeal ? `<button type="button" data-act="cat-view-identities" hidden>帮忙认猫</button>
+          <button type="button" data-act="cat-view-appeal">照片有误</button>` : ""}
         ${device.role === "admin" && view.catId ? `<div class="cat-viewer-admin" role="group" aria-label="管理照片">
           <button type="button" data-act="cat-view-cover">设为猫咪封面</button>
-          <button type="button" class="danger" data-act="cat-view-delete">删除照片</button></div>` : ""}
+          <button type="button" data-act="cat-view-edit-identities">编辑猫咪关联</button>
+          <button type="button" data-act="cat-view-detach">从当前相册移除</button>
+          <button type="button" class="danger" data-act="cat-view-delete">删除整张照片</button></div>` : ""}
       </div>
       <div class="cat-viewer-stage"><div class="cat-viewer-track"></div></div>
       <div class="cat-viewer-controls">
@@ -1904,11 +2166,11 @@
     if (menu) menu.hidden = true;
   }
 
-  function openViewer(items, index, title, source, allowAppeal = false, catId = "", cover = null) {
+  function openViewer(items, index, title, source, allowAppeal = false, catId = "", cover = null, referenceTask = null) {
     if (!items[index]?.url) return;
     const from = source?.getBoundingClientRect();
     state.viewer = {
-      items: items.map((item) => ({...item})), index, title, allowAppeal, catId, cover,
+      items: items.map((item) => ({...item})), index, title, allowAppeal, catId, cover, referenceTask,
       gallery: state.gallery[catId],
       total: catId ? (state.galleryTotal[catId] ?? items.length) : items.length,
       direction: 1,
@@ -1940,92 +2202,298 @@
   function openCoverEditor() {
     const view = state.viewer;
     const item = view?.items[view.index];
-    if (!item || device.role !== "admin") return;
-    const cat = seed.find((value) => value.id === state.open);
-    if (!cat) return;
-    const src = item.full || item.preview || item.url;
-    openCatSheet("设置" + cat.name + "的预览图",
-      `<div class="cat-cover-editor"><div class="cat-cover-stage">
-        <div class="cat-cover-frame"><img id="cover-image" src="${esc(src)}" alt="预览图框选">
-        <div id="cover-box" class="cat-cover-box" role="slider" aria-label="拖动选择预览区域"></div></div>
-      </div><p class="cat-muted">拖动方框选择区域；保存后只替换列表预览图，不动原图。</p></div>`,
-      btn("保存预览图", "cat-save-cover", "cat-action"));
-    requestAnimationFrame(initCoverEditor);
+    const cat = seed.find((value) => value.id === view?.catId);
+    if (!item?.id || !cat || device.role !== "admin") return;
+    openCatSheet("设置" + cat.name + "的封面",
+      `<div class="cat-cover-editor"><div class="cat-cover-stage" hidden>
+        <div class="cat-cover-frame"><img id="cover-image" alt="封面裁剪预览">
+        <div id="cover-box" class="cat-cover-box" role="slider" tabindex="0" aria-label="封面裁剪框大小">
+          <span class="cat-cover-resize" aria-hidden="true"></span>
+        </div></div>
+      </div><p class="cat-muted">拖动方框移动，双指捏合或拖右下角调整大小。</p></div>`,
+      btn("保存封面", "cat-save-cover", "cat-action"));
+    const form = $("sheet").querySelector(".cat-sheet");
+    state.coverEditor = {cat, item, form, ready:false, busy:false};
+    void loadCoverEditor();
   }
 
-  function initCoverEditor() {
-    const img = document.getElementById("cover-image");
-    const box = document.getElementById("cover-box");
-    if (!img || !box) return;
-    const setup = () => {
-      if (!img.clientWidth || !img.clientHeight) { requestAnimationFrame(setup); return; }
-      const frame = img.parentElement;
-      frame.style.width = img.clientWidth + "px";
-      frame.style.height = img.clientHeight + "px";
-      const size = Math.max(60, Math.round(Math.min(img.clientWidth, img.clientHeight) * .62));
-      box.style.width = size + "px";
-      box.style.height = size + "px";
-      box.style.left = Math.round((img.clientWidth - size) / 2) + "px";
-      box.style.top = Math.round((img.clientHeight - size) / 2) + "px";
-    };
-    if (img.complete) setup(); else img.addEventListener("load", setup, {once: true});
-    let drag = null;
-    const move = (event) => {
-      if (!drag) return;
-      const frame = img.parentElement;
-      const size = box.offsetWidth;
-      const left = Math.max(0, Math.min(frame.clientWidth - size, drag.left + event.clientX - drag.x));
-      const top = Math.max(0, Math.min(frame.clientHeight - size, drag.top + event.clientY - drag.y));
-      box.style.left = left + "px"; box.style.top = top + "px";
-    };
-    box.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      drag = {x:event.clientX, y:event.clientY, left:box.offsetLeft, top:box.offsetTop};
-      box.setPointerCapture?.(event.pointerId);
-    });
-    box.addEventListener("pointermove", move);
-    box.addEventListener("pointerup", () => { drag = null; });
-    box.addEventListener("pointercancel", () => { drag = null; });
-  }
-
-  async function saveCoverEditor() {
-    const img = document.getElementById("cover-image");
-    const box = document.getElementById("cover-box");
-    const cat = seed.find((value) => value.id === state.open);
-    if (!img || !box || !cat || !img.clientWidth) return;
-    const scale = img.naturalWidth / img.clientWidth;
-    const size = Math.max(1, Math.round(box.offsetWidth * scale));
-    const sx = Math.max(0, Math.round(box.offsetLeft * scale));
-    const sy = Math.max(0, Math.round(box.offsetTop * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = 600; canvas.height = 600;
-    canvas.getContext("2d").drawImage(img, sx, sy, size, size, 0, 0, 600, 600);
+  async function loadCoverEditor() {
+    const editor = state.coverEditor;
+    if (!editor || editor.busy || device.role !== "admin") return;
+    const {item, form} = editor;
+    const img = form.querySelector("#cover-image");
+    const button = form.querySelector(".cat-sheet-actions button");
+    editor.busy = true;
+    formBusy(form, true, "正在加载裁剪图片…");
     try {
-      const reply = await service("catCover", {
-        token: device.token, cat_id: cat.id, image: canvas.toDataURL("image/jpeg", .88),
-      });
-      if (reply?.cover) cat.serverCover = reply.cover;
-      closeSheet();
-      notice("预览图已更新");
-      state.catalogAt = 0;
-      loadCatalog(true);
-      if (tab === "cats" && state.mode === "detail" && state.open === cat.id) render();
-    } catch (error) {
-      notice(error?.message || "预览图保存失败");
+      // The existing native service requests return image bytes without a cross-origin WebView fetch.
+      const payload = {token: device.token, photo_id: item.id};
+      let source = item.full;
+      if (!source) {
+        source = await service("catPreview", payload).then(reply => reply?.image, () => null);
+        if (!source) source = (await service("catPhoto", payload))?.image;
+      }
+      if (!/^data:image\/(?:jpeg|webp|png);base64,/i.test(source || "")) throw new Error("cover image");
+      if (!form.isConnected || !$("dialog").open || state.coverEditor !== editor) return;
+      img.src = source;
+      await img.decode();
+      if (!form.isConnected || !$("dialog").open || state.coverEditor !== editor) return;
+      form.querySelector(".cat-cover-stage").hidden = false;
+      initCoverEditor(img, form.querySelector("#cover-box"));
+      editor.ready = true;
+      button.textContent = "保存封面";
+      button.dataset.act = "cat-save-cover";
+      formBusy(form, false);
+    } catch {
+      button.textContent = "重试加载";
+      button.dataset.act = "cat-cover-retry";
+      formBusy(form, false, "裁剪图片加载失败，请重试。");
+    } finally {
+      editor.busy = false;
     }
   }
 
-  async function deleteViewerPhoto() {
+  function initCoverEditor(img, box) {
+    const frame = img.parentElement;
+    const width = img.clientWidth;
+    const height = img.clientHeight;
+    frame.style.width = width + "px";
+    frame.style.height = height + "px";
+    const maxSize = Math.min(width, height);
+    const minSize = Math.min(40, maxSize);
+    const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+    let crop;
+    const place = (x, y, size) => {
+      size = clamp(Math.round(size), minSize, maxSize);
+      crop = {
+        x: clamp(Math.round(x), 0, width - size),
+        y: clamp(Math.round(y), 0, height - size),
+        size,
+      };
+      Object.assign(box.style, {left: crop.x + "px", top: crop.y + "px", width: size + "px", height: size + "px"});
+      box.setAttribute("aria-valuenow", String(size));
+    };
+    box.setAttribute("aria-valuemin", String(minSize));
+    box.setAttribute("aria-valuemax", String(maxSize));
+    const initialSize = clamp(Math.round(maxSize * .62), minSize, maxSize);
+    place((width - initialSize) / 2, (height - initialSize) / 2, initialSize);
+
+    const pointers = new Map();
+    let gesture;
+    function begin(mode) {
+      const points = [...pointers.values()];
+      const [first, second] = points;
+      gesture = first ? {
+        mode, crop,
+        x: second ? (first.x + second.x) / 2 : first.x,
+        y: second ? (first.y + second.y) / 2 : first.y,
+        distance: second ? Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)) : 0,
+      } : null;
+    }
+
+    frame.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || pointers.size >= 2) return;
+      const onBox = box.contains(event.target);
+      pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+      frame.setPointerCapture?.(event.pointerId);
+      if (pointers.size === 2) begin("pinch");
+      else if (onBox) begin(event.target.closest(".cat-cover-resize") ? "resize" : "move");
+    });
+    frame.addEventListener("pointermove", event => {
+      if (!pointers.has(event.pointerId)) return;
+      pointers.set(event.pointerId, {x: event.clientX, y: event.clientY});
+      if (!gesture) return;
+      const start = gesture.crop;
+      if (gesture.mode === "pinch") {
+        const [first, second] = pointers.values();
+        const distance = Math.hypot(first.x - second.x, first.y - second.y);
+        const size = clamp(Math.round(start.size * distance / gesture.distance), minSize, maxSize);
+        const centerX = start.x + start.size / 2 + (first.x + second.x) / 2 - gesture.x;
+        const centerY = start.y + start.size / 2 + (first.y + second.y) / 2 - gesture.y;
+        place(centerX - size / 2, centerY - size / 2, size);
+      } else {
+        const dx = event.clientX - gesture.x;
+        const dy = event.clientY - gesture.y;
+        if (gesture.mode === "resize") {
+          place(start.x, start.y, Math.min(start.size + (dx + dy) / 2, width - start.x, height - start.y));
+        } else {
+          place(start.x + dx, start.y + dy, start.size);
+        }
+      }
+    });
+    const end = event => {
+      if (!pointers.delete(event.pointerId)) return;
+      if (gesture && pointers.size) begin("move");
+      else gesture = null;
+    };
+    frame.addEventListener("pointerup", end);
+    frame.addEventListener("pointercancel", end);
+    frame.addEventListener("lostpointercapture", end);
+
+    box.addEventListener("keydown", event => {
+      const sizes = {
+        ArrowLeft: crop.size - 8, ArrowDown: crop.size - 8,
+        ArrowRight: crop.size + 8, ArrowUp: crop.size + 8,
+        Home: minSize, End: maxSize,
+      };
+      if (!Object.hasOwn(sizes, event.key)) return;
+      event.preventDefault();
+      const size = clamp(sizes[event.key], minSize, maxSize);
+      place(crop.x + (crop.size - size) / 2, crop.y + (crop.size - size) / 2, size);
+    });
+  }
+
+  async function saveCoverEditor() {
+    const editor = state.coverEditor;
+    if (!editor?.ready || editor.busy || device.role !== "admin") return;
+    const {cat, form} = editor;
+    const img = form.querySelector("#cover-image");
+    const box = form.querySelector("#cover-box");
+    if (!img.clientWidth || !img.naturalWidth || !box.offsetWidth) {
+      formBusy(form, false, "裁剪区域未准备好，请重新打开这张照片。");
+      return;
+    }
+    editor.busy = true;
+    formBusy(form, true, "正在裁剪…");
+    try {
+      const scale = img.naturalWidth / img.clientWidth;
+      const size = Math.min(img.naturalWidth, img.naturalHeight, Math.round(box.offsetWidth * scale));
+      const sx = Math.max(0, Math.min(img.naturalWidth - size, Math.round(box.offsetLeft * scale)));
+      const sy = Math.max(0, Math.min(img.naturalHeight - size, Math.round(box.offsetTop * scale)));
+      const canvas = document.createElement("canvas");
+      canvas.width = 600;
+      canvas.height = 600;
+      canvas.getContext("2d").drawImage(img, sx, sy, size, size, 0, 0, 600, 600);
+      const image = canvas.toDataURL("image/jpeg", .88);
+      formBusy(form, true, "正在保存封面…");
+      const reply = await service("catCover", {token: device.token, cat_id: cat.id, image});
+      if (reply?.cat_id !== cat.id || !reply.cover) throw new Error("服务器未确认保存，请重试。");
+      cat.serverCover = reply.cover;
+      clearCatPageCache();
+      if (form.isConnected && $("dialog").open && state.coverEditor === editor) {
+        formBusy(form, true, "封面已更新");
+        closeSheet();
+        notice("封面已更新");
+      }
+      state.catalogAt = 0;
+      if (tab === "cats") render();
+      if (state.catalogBusy) await state.catalogBusy.done;
+      loadCatalog(true);
+    } catch (error) {
+      formBusy(form, false, error?.name === "SecurityError"
+        ? "无法裁剪这张图片，请重新打开照片。" : error?.message || "封面保存失败，请重试。");
+    } finally {
+      editor.busy = false;
+    }
+  }
+
+  function openPhotoIdentities() {
+    const view = state.viewer;
+    const item = view?.items[view.index];
+    if (!view?.catId || !item?.id) return;
+    const identities = item.identities || [];
+    const names = identities.map(mark => mark.name).join("、");
+    const excluded = new Set([view.catId, ...identities.map(mark => mark.cat_id)]);
+    const options = seed.filter(cat => !excluded.has(cat.id) && !cat.id.startsWith("cat-multi"));
+    openCatSheet("帮忙认猫",
+      markedPhoto(item.preview || item.url, identities) +
+      (names ? `<p>已确认 ${esc(names)}</p>` : "") +
+      (options.length ? catIdentityPicker(options, "cat-suggest-pick-") : "<p>暂无其他猫咪可选。</p>"),
+      options.length ? btn("提交公审", "cat-suggest-identity", "cat-action") : btn("关闭", "close", "cat-action"),
+      "cat-upload-sheet");
+    $("sheet").querySelector(".cat-sheet").photoIdentity = {photoId: item.id, catId: ""};
+  }
+
+  async function suggestPhotoIdentity() {
+    const form = $("sheet").querySelector(".cat-sheet");
+    if (!form?.photoIdentity || form.getAttribute("aria-busy") === "true") return;
+    const {catId, photoId} = form.photoIdentity;
+    if (!catId) { formBusy(form, false, "请先选择猫咪。"); return; }
+    formBusy(form, true, "正在提交…");
+    try {
+      await service("catTag", {token: device.token, photo_id: photoId, cat_id: catId});
+      if (form.isConnected) {
+        openCatSheet("已提交公审", "<p>确认身份后，这张照片会出现在这只猫的相册里。</p>",
+          btn("完成", "close", "cat-action"));
+      }
+    } catch (error) {
+      formBusy(form, false, error?.message || "提交失败，请重试。");
+    }
+  }
+
+  async function editPhotoIdentities(item = state.viewer?.items[state.viewer.index]) {
+    if (!item?.id || device.role !== "admin") return;
+    openCatSheet("编辑猫咪关联", "<p>正在读取照片关联…</p>", "", "cat-upload-sheet cat-admin-identity-sheet");
+    const loading = $("sheet").querySelector(".cat-admin-identity-sheet");
+    try {
+      const reply = await service("catManageIdentities", {token: device.token, photo_id: item.id});
+      if (!loading.isConnected || !$("dialog").open) return;
+      if (!Array.isArray(reply?.cat_ids) || !reply.version) throw new Error("photo identities");
+      const selected = new Set(reply.cat_ids);
+      const cats = seed.filter(cat => !cat.id.startsWith("cat-multi"));
+      const ordered = [...cats.filter(cat => selected.has(cat.id)), ...cats.filter(cat => !selected.has(cat.id))];
+      openCatSheet("编辑猫咪关联", `<img class="cat-upload-preview" src="${esc(item.preview || item.url)}" alt="所选照片">
+          <div class="cat-upload-picker-heading"><p>选择照片中的猫咪</p><span class="cat-upload-count"></span></div>
+          ${catIdentityPicker(ordered, "cat-admin-identity-pick-")}
+          <button type="button" class="cat-upload-unknown" data-act="cat-admin-identity-unknown" aria-pressed="${!!reply.unknown_cats}">
+            <span aria-hidden="true" class="cat-upload-unknown-check"></span>还有猫咪待确认
+          </button>`,
+        btn("保存关联", "cat-admin-identity-save", "cat-action"), "cat-upload-sheet cat-admin-identity-sheet");
+      const form = $("sheet").querySelector(".cat-admin-identity-sheet");
+      form.adminIdentity = {item, selected, version: reply.version, unknown: !!reply.unknown_cats};
+      renderPhotoIdentityChoices(form);
+    } catch {
+      if (loading.isConnected && $("dialog").open) openCatSheet("编辑猫咪关联", "<p>暂时无法读取照片关联。</p>",
+        btn("重试", "cat-view-edit-identities", "cat-action"), "cat-admin-identity-sheet");
+    }
+  }
+
+  function renderPhotoIdentityChoices(form) {
+    const {selected, unknown} = form.adminIdentity;
+    updateCatIdentityPicker(form, [...selected]);
+    form.querySelector(".cat-upload-count").textContent = `已选 ${selected.size} 只`;
+    form.querySelector('[data-act="cat-admin-identity-unknown"]').setAttribute("aria-pressed", String(unknown));
+  }
+
+  async function savePhotoIdentities(form) {
+    const {item, selected, unknown, version} = form.adminIdentity;
+    if (!selected.size) { formBusy(form, false, "请至少选择一只猫。"); return; }
+    formBusy(form, true, "正在保存关联…");
+    try {
+      const reply = await service("catManageIdentities", {token: device.token, photo_id: item.id,
+        cat_ids: [...selected], unknown_cats: unknown, version});
+      if (reply?.conflict) {
+        if (form.isConnected) {
+          // Refresh from the server before applying a change made against old memberships.
+          await editPhotoIdentities(item);
+          notice("关联有更新，已重新读取");
+        }
+        return;
+      }
+      if (!Array.isArray(reply?.cat_ids)) throw new Error("保存失败，请重试。");
+      if (form.isConnected) closeSheet();
+      notice("照片关联已更新");
+      await loadCatalog(true);
+      if (state.open) loadGallery(state.open, "refresh");
+    } catch (error) {
+      formBusy(form, false, error?.message || "保存失败，请重试。");
+    }
+  }
+
+  async function deleteViewerPhoto(detach = false) {
     const view = state.viewer;
     if (!view || device.role !== "admin") return;
     const item = view.items[view.index];
     const catId = state.open;
     if (!item?.id || !catId) return;
-    if (!window.confirm("删除这张照片？\n原图、预览图和缩略图都会从服务器删除。")) return;
+    const question = detach ? "从当前猫咪的相册移除这张照片？"
+      : "删除整张照片？这也会从其他猫咪的相册中移除，并删除原图和各尺寸版本。";
+    if (!window.confirm(question)) return;
     const generation = state.cacheGeneration;
     try {
-      const reply = await service("catDelete", { token: device.token, photo_id: item.id });
-      if (!reply?.deleted) throw new Error("删除失败");
+      const reply = await service("catDelete", {token: device.token, photo_id: item.id,
+        ...(detach ? {cat_id: catId} : {})});
+      if (!(detach ? reply?.removed : reply?.deleted)) throw new Error("删除失败");
       if (generation !== state.cacheGeneration) {
         notice("照片已删除");
         return;
@@ -2036,10 +2504,11 @@
       if (cat?.serverPhotoCount) cat.serverPhotoCount = Math.max(0, cat.serverPhotoCount - 1);
       delete state.galleryBusy[catId];
       state.galleryNext[catId] = undefined;
-      await deletePreviewCache(item.id);
+      if (!detach) await deletePreviewCache(item.id);
       await writeGalleryCache(catId);
+      loadCatalog(true);
       closeSheet();
-      notice("照片已删除");
+      notice(detach ? "已从当前相册移除" : "照片已删除");
       if (tab === "cats" && state.mode === "detail" && state.open === catId) render();
       loadGallery(catId, "refresh");
     } catch (error) {
@@ -2236,7 +2705,12 @@
   }
 
   function viewerHasMore(view) {
-    return !!view.catId && (state.galleryNext[view.catId] != null || !!state.galleryBusy[view.catId]);
+    return view.referenceTask ? hasMoreReviewReferences(view.referenceTask)
+      : !!view.catId && (state.galleryNext[view.catId] != null || !!state.galleryBusy[view.catId]);
+  }
+
+  function viewerMoreError(view) {
+    return view.referenceTask ? view.referenceTask.referenceError : state.galleryError[view.catId];
   }
 
   function updateViewerPage(view) {
@@ -2275,12 +2749,17 @@
     bar.querySelector("strong").textContent = current.caption?.startsWith("拍摄区域：")
       ? view.title + " · " + current.caption.replace("拍摄区域：", "")
       : current.label || view.title;
+    const management = $("sheet").querySelector(".cat-viewer-admin");
+    if (management) management.hidden = !current.id;
+    const identityButton = $("sheet").querySelector('[data-act="cat-view-identities"]');
+    if (identityButton) identityButton.hidden = !current.id;
     updateViewerOriginalButton(view);
     loadPreviewViewer(view);
     updateViewerLikeButton(view);
     const coverCount = view.cover ? 1 : 0;
-    const total = Math.max(state.galleryTotal[view.catId] ?? 0, view.items.length - coverCount);
-    bar.querySelector("span").textContent = view.index < coverCount ? "封面" : `${view.index + 1 - coverCount} / ${total}`;
+    const total = Math.max(view.referenceTask?.reference_total ?? state.galleryTotal[view.catId] ?? 0, view.items.length - coverCount);
+    const label = (current.identities?.length > 1 || current.unknownCats) ? " · 合照" : "";
+    bar.querySelector("span").textContent = view.index < coverCount ? "封面" : `${view.index + 1 - coverCount} / ${total}${label}`;
     const more = $("sheet").querySelector('[data-act="cat-view-more"]');
     updateViewerPageMoreButton(view);
     if (view.advanceFrom && view.advanceFrom !== current) view.advanceFrom = null;
@@ -2290,20 +2769,28 @@
         if (state.viewer === view && view.items[view.index] === current) stepViewer(1);
       });
     }
-    if (view.index >= view.items.length - 2 && viewerHasMore(view) && !state.galleryError[view.catId]) {
+    if (view.index >= view.items.length - 2 && viewerHasMore(view) && !viewerMoreError(view)) {
       queueMicrotask(() => loadMoreViewer(view));
     }
   }
 
   async function loadMoreViewer(view, retry = false) {
-    if (state.viewer !== view || !view?.track?.isConnected || view.moreLoading || !view.catId) return;
+    if (state.viewer !== view || !view?.track?.isConnected || view.moreLoading || (!view.catId && !view.referenceTask)) return;
     const catId = view.catId;
-    const error = state.galleryError[catId];
+    const error = viewerMoreError(view);
     if (retry ? !error : error || !viewerHasMore(view)) return;
     view.moreLoading = true;
     updateViewerPageMoreButton(view);
     try {
-      await loadGallery(catId, retry ? error : "more");
+      if (view.referenceTask) {
+        await loadMoreReviewReferences(view.referenceTask);
+        const references = reviewReferences(view.referenceTask);
+        for (const reference of references.slice(view.items.length)) {
+          view.items.push({url: reference.thumb, label: "档案参考照"});
+        }
+      } else {
+        await loadGallery(catId, retry ? error : "more");
+      }
     } finally {
       view.moreLoading = false;
       if (state.viewer === view && view.track.isConnected && !view.motion && !view.gestureActive) updateViewerPage(view);
@@ -2312,7 +2799,7 @@
 
   function updateViewerPageMoreButton(view) {
     const more = $("sheet").querySelector('[data-act="cat-view-more"]');
-    const error = view.catId && state.galleryError[view.catId];
+    const error = viewerMoreError(view);
     more.parentElement.hidden = view.index < view.items.length - 1 || !(viewerHasMore(view) || error);
     more.disabled = !!view.moreLoading;
     more.textContent = view.moreLoading ? "加载中…" : error ? "加载失败，重试" : "加载更多";
@@ -2348,7 +2835,7 @@
     if (!view || view.motion || view.gestureActive) return;
     if (step) view.direction = step > 0 ? 1 : -1;
     if (!view.items[view.index + step]) {
-      if (step > 0 && viewerHasMore(view) && !state.galleryError[view.catId]) {
+      if (step > 0 && viewerHasMore(view) && !viewerMoreError(view)) {
         view.advanceFrom = view.items[view.index];
         loadMoreViewer(view);
       }
@@ -2450,6 +2937,8 @@
 
   function back() {
     if (state.mode === "list") return false;
+    if (state.mode === "review") { openReview(""); return true; }
+    const leavingReview = state.mode === "review-overview";
     state.reviewRequest++;
     state.reviewLoading = false;
     state.mode = "list";
@@ -2460,6 +2949,7 @@
     state.reviewMessage = "";
     render();
     window.scrollTo(0, state.listTop);
+    if (leavingReview) animatePageEntry("cats");
     const origin = $("main").querySelector(`[data-act="${state.listFocus}"]`);
     origin?.focus({preventScroll: true});
     return true;
@@ -2542,23 +3032,55 @@
       return;
     }
     if (name === "cat-review") {
-      leaveList("review", name);
-      openReview();
+      state.listTop = window.scrollY;
+      state.listFocus = name;
+      window.scrollTo(0, 0);
+      openReview("");
+      return;
+    }
+    if (name.startsWith("cat-queue-")) {
+      const kind = name.slice("cat-queue-".length);
+      if (Object.keys(reviewKinds).includes(kind)) openReview(kind);
       return;
     }
     if (name === "cat-review-retry") { openReview(); return; }
     if (name === "cat-review-help") {
       openCatSheet("公审说明",
-        '<p>照片公审：确认照片是否属于这只猫，4 票确认或否定后自动决定。</p>' +
-        '<p>介绍修改：确认新介绍是否合适，3 票中 2 票确认通过。</p>' +
-        '<p>信息纠错：确认反馈的问题是否成立，3 票确认或否定。</p>' +
-        '<p>参考照首批显示 4 张，可以继续按需加载；自己提交的内容只能查看，不能投票。</p>',
-        btn("知道了", "close", "cat-action"));
+        `<div class="cat-review-guide">
+          <section><h3>照片认猫</h3><p>判断照片中是否有这只猫。累计至少 5 票，其中 4 票同意或否定时得出结果。</p></section>
+          <section><h3>介绍修改</h3><p>比较原介绍和修改建议。累计至少 3 票，其中 2 票同意或否定时得出结果。</p></section>
+          <section><h3>信息纠错</h3><p>核对提交的理由。累计至少 5 票，其中 3 票同意或否定时得出结果。</p></section>
+          <p class="cat-review-guide-tip">左右滑动浏览同类待审。滑过表示暂不表态，可以滑回去继续审核。自己提交的内容可以查看。</p>
+        </div>`,
+        btn("知道了", "close", "cat-action"), "cat-review-guide-sheet");
       return;
+    }
+    if (name === "cat-review-prev" || name === "cat-review-next") {
+      browseReview(name === "cat-review-prev" ? -1 : 1); return;
     }
     if (name === "cat-review-more-references") { loadMoreReviewReferences(); return; }
     if (name === "cat-review-cancel-appeal") { openReviewAppealCancel(); return; }
     if (name === "cat-review-cancel-appeal-confirm") { cancelReviewAppeal(); return; }
+    if (name === "cat-upload-single" || name === "cat-upload-multiple" ||
+        name === "cat-upload-unknown" || name.startsWith("cat-upload-pick-")) {
+      const upload = state.upload;
+      const form = $("sheet").querySelector(".cat-upload-sheet");
+      if (!upload || !form || state.uploadBusy) return;
+      if (name === "cat-upload-single" || name === "cat-upload-multiple") {
+        upload.mode = name === "cat-upload-single" ? "single" : "multiple";
+      } else if (name === "cat-upload-unknown") {
+        upload.unknownCats = !upload.unknownCats;
+      } else {
+        const id = name.slice("cat-upload-pick-".length);
+        const index = upload.selected.indexOf(id);
+        if (index >= 0) upload.selected.splice(index, 1);
+        else if (upload.selected.length < 8) upload.selected.push(id);
+        else { formBusy(form, false, "一张照片最多选 8 只猫。"); return; }
+      }
+      formBusy(form, false);
+      updateUploadChoices(form, upload);
+      return;
+    }
     if (name === "cat-upload" || name === "cat-admin-upload") {
       const direct = name === "cat-admin-upload";
       const picker = $("cat-photo-input");
@@ -2607,7 +3129,7 @@
     if (name === "cat-view-save") { hideViewerMenu(); saveViewerPhoto(); return; }
     if (name === "cat-view-more") {
       const view = state.viewer;
-      if (view) loadMoreViewer(view, !!state.galleryError[view.catId]);
+      if (view) loadMoreViewer(view, !!viewerMoreError(view));
       return;
     }
     if (name === "cat-toggle-follow") {
@@ -2629,7 +3151,39 @@
     if (name === "cat-view-save") { hideViewerMenu(); saveViewerPhoto(); return; }
     if (name === "cat-view-cover") { hideViewerMenu(); openCoverEditor(); return; }
     if (name === "cat-save-cover") { saveCoverEditor(); return; }
-    if (name === "cat-view-delete") { hideViewerMenu(); deleteViewerPhoto(); return; }
+    if (name === "cat-cover-retry") { loadCoverEditor(); return; }
+    if (name === "cat-view-edit-identities") { editPhotoIdentities(); return; }
+    if (name === "cat-admin-identity-save" || name === "cat-admin-identity-unknown" ||
+        name.startsWith("cat-admin-identity-pick-")) {
+      const form = $("sheet").querySelector(".cat-admin-identity-sheet");
+      if (!form?.adminIdentity || form.getAttribute("aria-busy") === "true" || device.role !== "admin") return;
+      if (name === "cat-admin-identity-save") { savePhotoIdentities(form); return; }
+      const {selected} = form.adminIdentity;
+      if (name === "cat-admin-identity-unknown") {
+        form.adminIdentity.unknown = !form.adminIdentity.unknown;
+      } else {
+        const id = name.slice("cat-admin-identity-pick-".length);
+        if (selected.has(id)) selected.delete(id);
+        else if (selected.size < 8) selected.add(id);
+        else { formBusy(form, false, "一张照片最多选 8 只猫。"); return; }
+      }
+      formBusy(form, false);
+      renderPhotoIdentityChoices(form);
+      return;
+    }
+    if (name === "cat-view-identities") { openPhotoIdentities(); return; }
+    if (name.startsWith("cat-suggest-pick-")) {
+      const form = $("sheet").querySelector(".cat-upload-sheet");
+      if (form?.photoIdentity && form.getAttribute("aria-busy") !== "true") {
+        form.photoIdentity.catId = name.slice("cat-suggest-pick-".length);
+        updateCatIdentityPicker(form, [form.photoIdentity.catId]);
+      }
+      return;
+    }
+    if (name === "cat-suggest-identity") { suggestPhotoIdentity(); return; }
+    if (name === "cat-view-delete" || name === "cat-view-detach") {
+      hideViewerMenu(); deleteViewerPhoto(name === "cat-view-detach"); return;
+    }
     if (name === "cat-view-zoom") {
       if (!state.viewer?.motion && !state.viewer?.gestureActive) transformViewer(state.viewer?.scale > 1 ? 1 : 2);
       return;
@@ -2638,16 +3192,24 @@
     if (name.startsWith("cat-review-reference-")) {
       const task = state.reviewTask;
       if (!task) return;
-      const references = Array.isArray(task.references) ? task.references : [];
-      const available = references.filter((item) => item.thumb).map((item) => ({url: item.thumb, label: "档案参考照"}));
+      const available = reviewReferences(task).map(item => ({url: item.thumb, label: "档案参考照"}));
+      if (!available.length && !task.reference_total && reviewReference(task)) {
+        available.push({url: reviewReference(task), label: "档案参考照"});
+      }
       const index = Number(name.slice("cat-review-reference-".length));
-      openViewer(available, Math.max(0, Math.min(index, available.length - 1)), task.cat_name,
-        $("main").querySelector(`[data-act="${name}"]`));
+      openViewer(available, index, task.cat_name, $("main").querySelector(`[data-act="${name}"]`),
+        false, "", null, task);
       return;
     }
     if (name.startsWith("cat-review-photo-")) {
       const task = state.reviewTask;
       if (!task) return;
+      if (task.mark) {
+        openCatSheet("标记的猫咪", '<div class="cat-mark-detail">' +
+          markedPhoto(task.thumb, [{...task.mark, name: task.cat_name}]) + '</div>',
+          btn("返回审核", "close", "cat-action"));
+        return;
+      }
       const images = [{url: task.thumb, label: "待审照片"}, {url: reviewReference(task), label: "档案参考照"}];
       const selected = images[Number(name.slice("cat-review-photo-".length))];
       const available = images.filter((item) => item.url);
@@ -2672,7 +3234,6 @@
     }
     if (name === "cat-vote-yes") { vote("yes"); return; }
     if (name === "cat-vote-no") { vote("no"); return; }
-    if (name === "cat-vote-skip") { vote("skip"); return; }
     if (name.startsWith("cat-filter-")) {
       if (typeof selectSwipeFilter === "function" && selectSwipeFilter(name)) return;
       setCatFilter(name.slice("cat-filter-".length));
@@ -2760,6 +3321,14 @@
     prefetchGesture = null;
   }
 
+  document.addEventListener("scroll", event => {
+    const rail = event.target;
+    if (!rail.matches?.(".cat-review-reference-grid") || !rail.isConnected) return;
+    const task = state.reviewTask;
+    if (!task || task.referenceError || !hasMoreReviewReferences(task)) return;
+    if (rail.scrollWidth - rail.scrollLeft - rail.clientWidth <= 90) void loadMoreReviewReferences(task);
+  }, {capture: true, passive: true});
+
   document.addEventListener("pointerdown", startPrefetchGesture, {passive: true});
   document.addEventListener("pointermove", movePrefetchGesture, {passive: true});
   document.addEventListener("pointerup", (event) => finishPrefetchGesture(event), {passive: true});
@@ -2790,6 +3359,12 @@
   });
   document.addEventListener("keydown", (event) => {
     if (event.target.id === "cat-search" && event.key === "Enter") event.target.blur();
+    if (!$("dialog").open && tab === "cats" && state.mode === "review" &&
+        (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      browseReview(event.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
     if (!$("dialog").open || !$("sheet").querySelector(".cat-viewer")) return;
     if (event.key === "ArrowLeft") stepViewer(-1);
     if (event.key === "ArrowRight") stepViewer(1);
@@ -2804,11 +3379,11 @@
   });
   document.getElementById("dialog").addEventListener("close", () => {
     if (document.getElementById("dialog").open) return;
-    if (state.upload) URL.revokeObjectURL(state.upload.url);
     state.upload = null;
     state.viewer = null;
+    state.coverEditor = null;
   });
 
   window.catsPage = page;
-  window.cats = { page, action, back };
+  window.cats = { page, action, back, reviewSwipePage, commitReviewSwipe };
 })();

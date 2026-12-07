@@ -129,7 +129,7 @@ https://cat.example.com/nynu/admin/devices
 
 ## 空服务的初始状态
 
-新服务器没有猫、照片和公审数据，服务启动后数据库会自动建表。
+新服务器先运行 `migrate.py` 创建数据表，再启动服务。
 
 - 用户可以在 App 里上传照片，进入公审
 - 管理员可在后台提权、查看公审历史、纠错记录和变更记录
@@ -258,7 +258,7 @@ sudo -u nynu /opt/nynu-campus/venv313/bin/python   /opt/nynu-campus/warm_caches.
 
 ## 数据库
 
-全新部署由 `migrate.py` 和当前 `SCHEMA` 自动创建 0.5 所需的数据表，包括纠错建议字段和 `cat_change_log`，不需要手工执行 SQL。
+全新部署由 `migrate.py` 和当前 `SCHEMA` 创建表并迁移到数据库版本 2，包括纠错建议字段和 `cat_change_log`，不需要手工执行 SQL。
 
 初始化或检查结构：
 
@@ -269,15 +269,18 @@ sudo -u nynu /opt/nynu-campus/venv313/bin/python \
 
 ## 更新服务端
 
+先备份 SQLite 和媒体目录。升级到 0.5.3 时，停止服务，安装配套源码并执行数据库迁移，再启动服务。
+
 ```bash
-# 在仓库的新版本目录
-sudo install -m 644 server/campus_service.py /opt/nynu-campus/campus_service.py
-sudo install -m 644 server/promote_device.py /opt/nynu-campus/promote_device.py
-sudo /opt/nynu-campus/venv313/bin/pip install -q -r server/requirements.txt
-sudo systemctl restart nynu-campus
+sudo systemctl stop nynu-campus
+sudo install -m 644 server/campus_service.py server/migrate.py server/export_photos.py /opt/nynu-campus/
+sudo -u nynu env NYNU_DB=/var/lib/nynu-campus/service.sqlite3 \
+  /opt/nynu-campus/venv313/bin/python /opt/nynu-campus/migrate.py
+sudo systemctl start nynu-campus
+sudo systemctl is-active nynu-campus
 ```
 
-服务端升级不会清空数据库和照片。
+数据库版本 2 新增 `cat_photo_tags` 关联表和相册视图，已有单猫照片保留原归属。新后端兼容旧客户端的公审请求。部署自定义实例时，迁移命令应使用服务实际配置的 `NYNU_DB`。
 
 ## 备份
 
@@ -343,3 +346,14 @@ curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5-44.apk
 
 相册和目录检查的请求耗时、426、429、503 记录在服务日志。版本化图片的 404 计数可从
 `/var/log/nginx/nynu-media-errors.log` 统计。备份和运维日志均不应记录账号凭据。
+
+## 导出猫咪照片
+
+在服务器上对已发布的照片生成 ZIP。命令需要读取 SQLite 和原图目录，并向目标位置写入新的 ZIP。
+
+```bash
+/opt/nynu-campus/venv313/bin/python /opt/nynu-campus/export_photos.py /tmp/nynu-cats.zip \
+  --db /var/lib/nynu-campus/service.sqlite3 --media-root /var/lib/nynu-campus/cats
+```
+
+ZIP 包含 `单猫/`、`多猫/`、`待确认/`、`照片清单.csv` 和 `多猫关系.csv`。同一张照片只储存一次。关系表每行对应一个已确认的猫咪，`unknown_cats=1` 表示还有猫咪待确认。运行期间如果有照片被删除，导出会报错并保留原有文件。
