@@ -477,16 +477,11 @@ const water = (() => {
     img.onload = () => {
       URL.revokeObjectURL(url);
       if (tab !== "water" || busy || authorized) return;
-      const canvas = document.createElement("canvas");
-      const scale = Math.min(1, 1200 / Math.max(img.width, img.height));
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      const ctx = canvas.getContext("2d");
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const found = window.jsQR ? window.jsQR(pixels.data, pixels.width, pixels.height) : null;
-      if (!found || !found.data) { message = "没识别出二维码，靠近一点重拍"; render(); return; }
-      const match = /\/q\/\d+\/(\d{6,24})/.exec(found.data) || /(\d{10,24})/.exec(found.data);
+      let qrData;
+      try { qrData = window.readDeviceQr(img); }
+      catch { message = "图片识别失败，请重新拍照"; render(); return; }
+      if (!qrData) { message = "没识别出二维码，请靠近屏幕并避开反光再拍"; render(); return; }
+      const match = /\/q\/\d+\/(\d{6,24})/.exec(qrData) || /(\d{10,24})/.exec(qrData);
       if (!match) { message = "未识别到饮水机二维码"; render(); return; }
       selectDevice(match[1], true);
     };

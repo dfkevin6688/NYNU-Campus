@@ -1039,14 +1039,7 @@ const ujing = (() => {
       URL.revokeObjectURL(url);
       if (tab !== "ujing") { busy = false; return; }
       try {
-        const canvas = document.createElement("canvas");
-        const scale = Math.min(1, 1200 / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const qrCode = window.jsQR?.(pixels.data, pixels.width, pixels.height)?.data?.trim();
+        const qrCode = window.readDeviceQr(img)?.trim();
         if (!qrCode || qrCode.length > 2048) {
           fail("没识别出洗衣机二维码，请靠近一点重拍");
           return;

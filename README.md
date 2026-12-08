@@ -22,7 +22,7 @@
 
 各版本更新说明见 [GitHub Releases](https://github.com/dfkevin6688/NYNU-Campus/releases)。接口分层、鉴权、Java ↔ WebView 桥接和本地存储约定见 [接口总览](接口总览.md)。
 
-当前版本：**0.5.3**（Android 版本号 `versionCode 47`）。
+当前版本：**0.5.4**（Android 版本号 `versionCode 48`）。
 
 ## 咪咪档案
 
@@ -79,9 +79,9 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-**v0.5.3** 更新咪咪公审、合照投稿、管理员照片关联和导出工具，并支持双指或拖动调整封面裁剪框。
+**v0.5.4** 改进喝水和洗衣扫码。常规识别失败时，会在本机补扫小二维码、偏蓝屏幕和斜拍照片。
 
-当前版本：**0.5.3**（Android 版本号 `versionCode 47`）。上一版本为 **0.5.2**（`versionCode 46`）。最低支持 Android 8.0（API 26）。正式签名 APK 发布后，在仓库的 Releases 页面下载。
+当前版本：**0.5.4**（Android 版本号 `versionCode 48`）。上一版本为 **0.5.3**（`versionCode 47`）。最低支持 Android 8.0（API 26）。正式签名 APK 在仓库的 Releases 页面下载。
 
 覆盖安装需要与 0.1 相同包名、相同正式签名和更高的版本号；不要用卸载作为默认升级操作，否则可能丢失本机数据。
 
