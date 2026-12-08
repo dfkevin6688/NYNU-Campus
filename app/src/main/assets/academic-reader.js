@@ -185,8 +185,13 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     } else seniorIssue = "暂无法确认同专业大四年级";
     return {curriculum:{year:own.year, major:own.major, courses, practiceIssue, seniorYear, senior, reference, seniorIssue}};
   }
+  function bodyText(doc) {
+    try { return doc.body.innerText || doc.body.textContent || ""; }
+    catch { return ""; }
+  }
+
   function parseReport(doc, account) {
-    const body = doc.body.innerText;
+    const body = bodyText(doc);
     if (body.includes("没有检索到记录")) return [];
     const owner = body.match(/学号[：:]\s*([\da-z-]+)/i);
     if (!owner || owner[1] !== account) throw new Error("成绩单学号与当前教务账号不一致");
@@ -242,13 +247,40 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const report = doc.querySelector("#frmReport"), query = doc.querySelector("#btnQry");
     if (!report || !query) throw new Error("教务成绩查询界面未加载");
     const before = report.contentDocument;
+    const beforeSrc = report.getAttribute("src") || "";
     query.click();
-    const result = await waitFor(() => {
-      const result = report.contentDocument;
-      return result && result !== before && result.readyState === "complete" &&
-        result.location.pathname.endsWith("/student/xscj.stuckcj_data.jsp") && result;
-    }, "教务成绩单未加载完成", 20000);
-    const admission = result.body.innerText.match(/入学(?:日期|时间|年份|学年)\s*[：:]\s*(\d{4})/);
+
+    // Fast path: wait for the data URL, fetch it directly and parse without rendering.
+    const dataUrl = await (async () => {
+      const until = Date.now() + 12000;
+      do {
+        const src = report.getAttribute("src") || "";
+        if (src && src !== beforeSrc && src.includes("stuckcj_data")) return src;
+        await new Promise(resolve => setTimeout(resolve, 120));
+      } while (Date.now() < until);
+      return "";
+    })();
+
+    let parsed = null;
+    if (dataUrl) {
+      try {
+        const reply = await fetch(dataUrl, {credentials: "same-origin"});
+        if (reply.ok) {
+          const html = await reply.text();
+          parsed = new DOMParser().parseFromString(html, "text/html");
+        }
+      } catch {}
+    }
+
+    let result = parsed;
+    if (!result) {
+      result = await waitFor(() => {
+        const frame = report.contentDocument;
+        return frame && frame !== before && frame.readyState === "complete" &&
+          frame.location.pathname.endsWith("/student/xscj.stuckcj_data.jsp") && frame;
+      }, "教务成绩单未加载完成", 20000);
+    }
+    const admission = bodyText(result).match(/入学(?:日期|时间|年份|学年)\s*[：:]\s*(\d{4})/);
     return {grades: parseReport(result, account), ...(admission ? {admissionYear: +admission[1]} : {})};
   }
   try {
