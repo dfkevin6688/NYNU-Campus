@@ -1,5 +1,6 @@
 """Optional statistics, assessment feedback and app suggestions service. Bind only behind your HTTPS proxy."""
 import base64
+from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from html import escape
@@ -1321,6 +1322,50 @@ def asset_url(kind, identifier, revision):
     return ""
 
 
+# Version keys are read in the same SQLite snapshot as their contents.
+# Caches are process-local, with one builder at a time for concurrent misses.
+_catalog_cache_lock = threading.Lock()
+_catalog_cache = (None, (), frozenset())
+_gallery_cache_lock = threading.Lock()
+_gallery_cache = OrderedDict()
+_GALLERY_CACHE_LIMIT = 128
+
+
+def _catalog_snapshot(db, version):
+    global _catalog_cache
+    with _catalog_cache_lock:
+        if _catalog_cache[0] == version:
+            return _catalog_cache[1:]
+        rows = db.execute(
+            "SELECT c.cat_id,c.name,c.status,COUNT(p.photo_id),MAX(p.reviewed_at),"
+            "COALESCE((SELECT text FROM cat_notes n WHERE n.cat_id=c.cat_id),''),"
+            "c.gallery_revision,c.cover_revision,latest.photo_id,latest.thumb_revision "
+            "FROM cats c LEFT JOIN cat_gallery_members m ON m.cat_id=c.cat_id "
+            "LEFT JOIN cat_photos p ON p.photo_id=m.photo_id "
+            "LEFT JOIN cat_photos latest ON latest.photo_id=("
+            "SELECT cover.photo_id FROM cat_gallery_members member JOIN cat_photos cover USING(photo_id) "
+            "WHERE member.cat_id=c.cat_id "
+            "ORDER BY cover.reviewed_at DESC,cover.photo_id DESC LIMIT 1) "
+            "WHERE c.cat_id NOT LIKE 'cat-multi%' GROUP BY c.cat_id ORDER BY c.name").fetchall()
+        items = []
+        for cat_id, name, status, count, updated_at, description, gallery, cover, photo_id, thumbnail in rows:
+            cover_revision = cover or thumbnail or ""
+            revision = hashlib.sha256(json.dumps(
+                (name, status, description, gallery, cover_revision, photo_id), separators=(",", ":")
+            ).encode("utf-8")).hexdigest()[:24]
+            item = {"cat_id": cat_id, "name": name, "status": status, "photo_count": count,
+                    "updated_at": updated_at or "", "description": description,
+                    "photo_revision": str(gallery), "revision": revision, "cover_revision": cover_revision}
+            media = ("covers", cat_id, cover) if cover else ("view", photo_id, thumbnail)
+            items.append((item, media))
+        items = tuple(items)
+        ids = frozenset(item["cat_id"] for item, _ in items)
+        # An older read snapshot can finish after a newer one. Do not evict the newer data.
+        if _catalog_cache[0] is None or int(version) >= int(_catalog_cache[0]):
+            _catalog_cache = (version, items, ids)
+        return items, ids
+
+
 def cat_catalog(db, token, known=None, cover_ids=None, known_version=None):
     _digest, _code, _role, status = register_device(db, token)
     if status != "active":
@@ -1328,39 +1373,22 @@ def cat_catalog(db, token, known=None, cover_ids=None, known_version=None):
     db.execute("BEGIN")
     version = str(db.execute("SELECT revision FROM catalog_state WHERE id=1").fetchone()[0])
     if known is not None and version == known_version:
+        db.commit()
         return {"version": version, "cats": [], "removed": []}
-    rows = db.execute(
-        "SELECT c.cat_id,c.name,c.status,COUNT(p.photo_id),MAX(p.reviewed_at),"
-        "COALESCE((SELECT text FROM cat_notes n WHERE n.cat_id=c.cat_id),''),"
-        "c.gallery_revision,c.cover_revision,latest.photo_id,latest.thumb_revision "
-        "FROM cats c LEFT JOIN cat_gallery_members m ON m.cat_id=c.cat_id "
-        "LEFT JOIN cat_photos p ON p.photo_id=m.photo_id "
-        "LEFT JOIN cat_photos latest ON latest.photo_id=("
-        "SELECT cover.photo_id FROM cat_gallery_members member JOIN cat_photos cover USING(photo_id) "
-        "WHERE member.cat_id=c.cat_id "
-        "ORDER BY cover.reviewed_at DESC,cover.photo_id DESC LIMIT 1) "
-        "WHERE c.cat_id NOT LIKE 'cat-multi%' GROUP BY c.cat_id ORDER BY c.name").fetchall()
+    items, ids = _catalog_snapshot(db, version)
     db.commit()
     cats = []
-    for cat_id, name, status, count, updated_at, description, gallery, cover, photo_id, thumbnail in rows:
+    for item, media in items:
+        cat_id = item["cat_id"]
         if cover_ids is not None and cat_id not in cover_ids:
             continue
-        cover_revision = cover or thumbnail or ""
-        revision = hashlib.sha256(json.dumps(
-            (name, status, description, gallery, cover_revision, photo_id), separators=(",", ":")
-        ).encode("utf-8")).hexdigest()[:24]
-        item = {"cat_id": cat_id, "name": name, "status": status, "photo_count": count,
-                "updated_at": updated_at or "", "description": description, "photo_revision": str(gallery),
-                "revision": revision, "cover_revision": cover_revision,
-                "cover": asset_url("covers", cat_id, cover) if cover else asset_url("view", photo_id, thumbnail)}
         if known is None:
-            cats.append(item)
+            cats.append(dict(item, cover=asset_url(*media)))
         else:
             previous, old_count = known.get(cat_id, ("", 0))
-            if revision != previous:
-                item["photo_delta"] = count - old_count
-                cats.append(item)
-    removed = [] if known is None else sorted(known.keys() - {row[0] for row in rows})
+            if item["revision"] != previous:
+                cats.append(dict(item, cover=asset_url(*media), photo_delta=item["photo_count"] - old_count))
+    removed = [] if known is None else sorted(known.keys() - ids)
     return {"version": version, "cats": cats, "removed": removed}
 
 
@@ -1803,6 +1831,47 @@ def toggle_cat_like(db, token, photo_id):
     return {"photo_id": photo_id, "liked": not liked, "likes": count}
 
 
+def _gallery_snapshot(db, key):
+    # Use catalog revision as well as the cat revision in the key: changing a
+    # note or a co-tagged cat's name can change the payload without changing the cursor.
+    _, cat_id, before, limit = key
+    with _gallery_cache_lock:
+        if key in _gallery_cache:
+            _gallery_cache.move_to_end(key)
+            return _gallery_cache[key]
+        params = [cat_id]
+        cursor = ""
+        if before is not None:
+            params.extend(before.split("|"))
+            cursor = " AND (COALESCE(p.reviewed_at,''),p.photo_id)<(?,?)"
+        total = db.execute("SELECT COUNT(*) FROM cat_gallery_members WHERE cat_id=?",
+                           (cat_id,)).fetchone()[0]
+        rows = db.execute(
+            "SELECT p.photo_id,p.caption,p.thumb_revision,p.browse_revision,COALESCE(p.reviewed_at,'') "
+            "FROM cat_gallery_members m JOIN cat_photos p USING(photo_id) WHERE m.cat_id=?" + cursor +
+            " ORDER BY COALESCE(p.reviewed_at,'') DESC,p.photo_id DESC LIMIT ?", (*params, limit + 1)).fetchall()
+        note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
+        page = tuple(rows[:limit])
+        identities = {}
+        unknown = {}
+        if page:
+            ids = [row[0] for row in page]
+            placeholders = ",".join("?" for _ in ids)
+            for photo_id, marked_cat, name, x, y, unknown_cats in db.execute(
+                    "SELECT m.photo_id,m.cat_id,c.name,t.x,t.y,p.unknown_cats FROM cat_gallery_members m "
+                    "JOIN cats c USING(cat_id) JOIN cat_photos p USING(photo_id) "
+                    "LEFT JOIN cat_photo_tags t ON t.photo_id=m.photo_id AND t.cat_id=m.cat_id "
+                    f"WHERE m.photo_id IN ({placeholders}) ORDER BY c.name", ids):
+                identities.setdefault(photo_id, []).append({"cat_id": marked_cat, "name": name, "x": x, "y": y})
+                unknown[photo_id] = bool(unknown_cats)
+        next_cursor = f"{page[-1][4]}|{page[-1][0]}" if len(rows) > limit else None
+        result = (page, note[0] if note else "", total, next_cursor, identities, unknown)
+        _gallery_cache[key] = result
+        if len(_gallery_cache) > _GALLERY_CACHE_LIMIT:
+            _gallery_cache.popitem(last=False)
+        return result
+
+
 def cat_gallery(db, token, cat_id, before=None, limit=6, revision=None):
     digest, _code, _role, status = register_device(db, token)
     if status != "active":
@@ -1812,48 +1881,37 @@ def cat_gallery(db, token, cat_id, before=None, limit=6, revision=None):
     if type(limit) is not int or not 1 <= limit <= 24:
         raise ValueError("limit")
     db.execute("BEGIN")
-    row = db.execute("SELECT gallery_revision FROM cats WHERE cat_id=?", (cat_id,)).fetchone()
-    photo_revision = str(row[0]) if row else ""
+    global_revision, gallery_revision = db.execute(
+        "SELECT revision,(SELECT gallery_revision FROM cats WHERE cat_id=?) FROM catalog_state WHERE id=1",
+        (cat_id,)).fetchone()
+    photo_revision = str(gallery_revision) if gallery_revision is not None else ""
     if revision != photo_revision:
         before = None
-    params = [digest, cat_id]
-    cursor = ""
-    if before is not None:
-        if not isinstance(before, str) or not re.fullmatch(r"[0-9T:+.Z-]{0,40}\|[a-f0-9]{32}", before):
-            raise ValueError("cursor")
-        params.extend(before.split("|"))
-        cursor = " AND (COALESCE(p.reviewed_at,''),p.photo_id)<(?,?)"
-    total = db.execute("SELECT COUNT(*) FROM cat_gallery_members WHERE cat_id=?",
-                       (cat_id,)).fetchone()[0]
-    rows = db.execute(
-        "SELECT p.photo_id,p.caption,p.thumb_revision,p.browse_revision,COALESCE(p.reviewed_at,''),"
-        "(SELECT COUNT(*) FROM cat_photo_likes l WHERE l.photo_id=p.photo_id),"
-        "EXISTS(SELECT 1 FROM cat_photo_likes l WHERE l.photo_id=p.photo_id AND l.device_hash=?) "
-        "FROM cat_gallery_members m JOIN cat_photos p USING(photo_id) WHERE m.cat_id=?" + cursor +
-        " ORDER BY COALESCE(p.reviewed_at,'') DESC,p.photo_id DESC LIMIT ?", (*params, limit + 1)).fetchall()
-    note = db.execute("SELECT text FROM cat_notes WHERE cat_id=?", (cat_id,)).fetchone()
-    page = rows[:limit]
-    identities = {}
-    unknown = {}
+    if before is not None and (not isinstance(before, str) or
+                               not re.fullmatch(r"[0-9T:+.Z-]{0,40}\|[a-f0-9]{32}", before)):
+        raise ValueError("cursor")
+    page, note, total, next_cursor, identities, unknown = _gallery_snapshot(
+        db, (global_revision, cat_id, before, limit))
+    likes_by_id = {}
     if page:
         ids = [row[0] for row in page]
         placeholders = ",".join("?" for _ in ids)
-        for photo_id, marked_cat, name, x, y, unknown_cats in db.execute(
-                "SELECT m.photo_id,m.cat_id,c.name,t.x,t.y,p.unknown_cats FROM cat_gallery_members m "
-                "JOIN cats c USING(cat_id) JOIN cat_photos p USING(photo_id) "
-                "LEFT JOIN cat_photo_tags t ON t.photo_id=m.photo_id AND t.cat_id=m.cat_id "
-                f"WHERE m.photo_id IN ({placeholders}) ORDER BY c.name", ids):
-            identities.setdefault(photo_id, []).append({"cat_id": marked_cat, "name": name, "x": x, "y": y})
-            unknown[photo_id] = bool(unknown_cats)
+        # Both live counts and the requesting device's like are read at once.
+        # Never cache or share the per-device "liked" value.
+        likes_by_id = {photo: (count, bool(liked)) for photo, count, liked in db.execute(
+            "SELECT photo_id,COUNT(*),MAX(device_hash=?) FROM cat_photo_likes "
+            f"WHERE photo_id IN ({placeholders}) GROUP BY photo_id", (digest, *ids))}
     db.commit()
-    photos = [{"photo_id": photo_id, "thumb": asset_url("view", photo_id, thumb),
-               "browse": asset_url("browse", photo_id, browse), "caption": caption,
-               "likes": likes, "liked": bool(liked), "identities": identities.get(photo_id, []),
-               "unknown_cats": unknown.get(photo_id, False)}
-              for photo_id, caption, thumb, browse, stamp, likes, liked in page]
-    return {"photos": photos, "note": note[0] if note else "", "total": total,
-            "append": before is not None, "next_cursor": f"{page[-1][4]}|{page[-1][0]}" if len(rows) > limit else None,
-            "photo_revision": photo_revision}
+    photos = []
+    for photo_id, caption, thumb, browse, _stamp in page:
+        likes, liked = likes_by_id.get(photo_id, (0, False))
+        photos.append({"photo_id": photo_id, "thumb": asset_url("view", photo_id, thumb),
+                       "browse": asset_url("browse", photo_id, browse), "caption": caption,
+                       "likes": likes, "liked": liked,
+                       "identities": [dict(item) for item in identities.get(photo_id, ())],
+                       "unknown_cats": unknown.get(photo_id, False)})
+    return {"photos": photos, "note": note, "total": total,
+            "append": before is not None, "next_cursor": next_cursor, "photo_revision": photo_revision}
 
 
 def save_note_revision(db, token, cat_id, cat_name, text):
