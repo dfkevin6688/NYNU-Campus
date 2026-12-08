@@ -194,7 +194,7 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 - 不再生成或依赖 1600px preview
 - **上传时就生成** `view/` 和 `browse/`：普通投稿写进 `pending/`，管理员直发直接写公开目录
 - 审核通过时把 `pending/` 里的文件硬链接到 `view/`、`browse/`；更早的待审图如果缺派生图，会在通过那一刻补生成
-- 删除照片按 `photo_id` 清理 `original/`、`thumb/`、`preview/`、`grid/`、`view/`、`browse/`、`pending/` 下的所有版本；同一只猫的其他照片和单独设置的封面不动
+- 仅解除一个相册关联时保留原图与各档派生图。删除整张照片按 `photo_id` 清理 `original/`、`thumb/`、`preview/`、`grid/`、`view/`、`browse/`、`pending/` 下的所有版本；同一只猫的其他照片和单独设置的封面不动
 - 请求阶段只读文件，不在请求里编码
 
 ## OTA 发布
@@ -202,26 +202,26 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 把签名 APK 放到：
 
 ```text
-/var/www/nynu-campus-beta/nynu-campus-0.5-44.apk
+/var/www/nynu-campus-beta/nynu-campus-0.5.4-48.apk
 ```
 
-生成清单 `/var/lib/nynu-campus/update.json`：
+将 APK 上传完成后再切换 `/var/lib/nynu-campus/update.json`。下例摘要仅对应官方 0.5.4 发行包，自建包请填写实际 SHA-256。
 
 ```json
 {
-  "versionCode": 44,
+  "versionCode": 48,
   "minVersionCode": 44,
-  "versionName": "0.5",
-  "notes": "本次更新说明",
-  "apk": "/releases/nynu-campus-0.5-44.apk",
-  "sha256": "APK 的 64 位 SHA-256"
+  "versionName": "0.5.4",
+  "notes": "改进喝水和洗衣的二维码识别",
+  "apk": "/releases/nynu-campus-0.5.4-48.apk",
+  "sha256": "4d11f8d418755495baf0005dd3b7add3ea5f9aefba13ab7d92e15e4b16396c22"
 }
 ```
 
 然后：
 
 ```bash
-sudo chmod 644 /var/www/nynu-campus-beta/nynu-campus-0.5-44.apk \
+sudo chmod 644 /var/www/nynu-campus-beta/nynu-campus-0.5.4-48.apk \
   /var/lib/nynu-campus/update.json
 sudo systemctl restart nynu-campus
 ```
@@ -230,14 +230,14 @@ sudo systemctl restart nynu-campus
 
 ```bash
 curl https://cat.example.com/nynu/v1/update
-curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5-44.apk
+curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5.4-48.apk
 ```
 
 App 请求 `/v1/update` 时会自动拼上 `/nynu`，所以清单里写 `/releases/...` 即可。
 
 ## 预热图片缓存
 
-照片较多时，首次打开一张新猫会现场生成小图。部署后可以预生成：
+上传会生成派生图。迁移旧图库或补齐缺失图片时，可在服务器预生成：
 
 ```bash
 sudo -u nynu /opt/nynu-campus/venv313/bin/python   /opt/nynu-campus/warm_caches.py
@@ -273,7 +273,7 @@ sudo -u nynu /opt/nynu-campus/venv313/bin/python \
 
 ```bash
 sudo systemctl stop nynu-campus
-sudo install -m 644 server/campus_service.py server/migrate.py server/export_photos.py /opt/nynu-campus/
+sudo install -m 644 server/campus_service.py server/migrate.py server/wsgi.py server/export_photos.py /opt/nynu-campus/
 sudo -u nynu env NYNU_DB=/var/lib/nynu-campus/service.sqlite3 \
   /opt/nynu-campus/venv313/bin/python /opt/nynu-campus/migrate.py
 sudo systemctl start nynu-campus
@@ -282,13 +282,11 @@ sudo systemctl is-active nynu-campus
 
 数据库版本 2 新增 `cat_photo_tags` 关联表和相册视图，已有单猫照片保留原归属。新后端兼容旧客户端的公审请求。部署自定义实例时，迁移命令应使用服务实际配置的 `NYNU_DB`。
 
-## 备份
+## 备份与恢复
 
-```bash
-sudo tar -czf /root/nynu-backup-$(date +%F).tar.gz /var/lib/nynu-campus
-```
+在同一个文件系统快照中保存 SQLite 和媒体。没有快照时，暂停服务和批量导入，等待正在执行的写入结束，再复制数据库目录（含 WAL）、`cats/`、`update.json` 和清单引用的 APK。确认归档完成后恢复服务。另存部署配置并加密保管，至少保留一份异机副本。
 
-恢复时先停服务，解压回 `/var/lib/nynu-campus`，再设置权限并启动。
+在隔离目录恢复一次，执行 `PRAGMA quick_check`，抽查单猫和多猫相册对应的原图及 WebP，核对恢复出的 APK 与清单的 SHA-256。
 
 ## 安全说明
 
@@ -321,31 +319,9 @@ curl -sS https://cat.example.com/nynu/v1/update
 - 后台 401：Basic 密码错误或 `/etc/nynu-campus.conf` 未生效
 
 
-## 0.5 发布
+## 运行观察
 
-当前发布版本固定为：
-
-```text
-versionCode: 44
-versionName: 0.5
-minVersionCode: 44
-```
-
-APK 放到：
-
-```text
-/var/www/nynu-campus-beta/nynu-campus-0.5-44.apk
-```
-
-`update.json` 的 `sha256` 必须与新 APK 一致。发布后检查：
-
-```bash
-curl -sS https://cat.example.com/nynu/v1/update
-curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5-44.apk
-```
-
-相册和目录检查的请求耗时、426、429、503 记录在服务日志。版本化图片的 404 计数可从
-`/var/log/nginx/nynu-media-errors.log` 统计。备份和运维日志均不应记录账号凭据。
+相册和目录检查的请求耗时、426、429、503 记录在服务日志。版本化图片的 404 可从 Nginx 对应日志统计。
 
 ## 导出猫咪照片
 
