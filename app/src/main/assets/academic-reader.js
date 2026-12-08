@@ -42,6 +42,44 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const indices = Object.fromEntries(Object.entries(labels).map(([key, label]) => [key, headers.indexOf(label)]));
     return Object.values(indices).every(value => value >= 0) ? indices : null;
   }
+
+  function academicPrefix() {
+    const jw = frames(window).find(w => { try { return w.document.querySelector(".left-menu .menu-item"); } catch { return false; } });
+    if (!jw) return "";
+    const match = jw.location.pathname.match(/^\/http\/[0-9a-f]+\//);
+    return (match ? match[0] : jw.location.pathname.replace(/frame\/.*$/, "")) + "nysfjw/";
+  }
+
+  // KINGOSOFT pages are GBK; decode explicitly instead of trusting fetch().text().
+  async function academicPage(relative) {
+    const base = academicPrefix();
+    if (!base) return null;
+    const reply = await fetch(base + relative, {credentials: "same-origin"});
+    if (!reply.ok) return null;
+    const buffer = await reply.arrayBuffer();
+    let html;
+    try { html = new TextDecoder("gbk").decode(buffer); }
+    catch { html = new TextDecoder("utf-8").decode(buffer); }
+    return new DOMParser().parseFromString(html, "text/html");
+  }
+
+  function fieldValue(doc, label) {
+    const pattern = new RegExp(label + "\\s*[：:]\\s*([^\\s，,；;|]{1,40})");
+    const match = (doc.body ? doc.body.textContent : "").match(pattern);
+    return match ? match[1] : "";
+  }
+
+  async function readIdentityDirect(account) {
+    const doc = await academicPage("student/stu.xsxj.xjda.jbxx.html?menucode=S10101");
+    if (!doc) return null;
+    const name = fieldValue(doc, "姓名");
+    const college = fieldValue(doc, "院\\(系\\)/部") || fieldValue(doc, "学院");
+    const major = fieldValue(doc, "专业");
+    const klass = fieldValue(doc, "班级");
+    if (!name && !college) return null;
+    return {schoolAccount: account, schoolName: name || college, college, major, klass};
+  }
+
   function matchCourses(timetable, plan) {
     const digits = {一:"1", 二:"2", 三:"3", 四:"4", 五:"5", 六:"6"};
     const nameKey = (name) => clean(name)
@@ -294,7 +332,13 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const schoolName = rawName.trim();
     const identity = {schoolAccount: account,
       schoolName: /^[\p{L}\p{M}][\p{L}\p{M} .·•’'-]{0,59}$/u.test(schoolName) ? schoolName : ""};
-    if (kind === "identity") return identity;
+    if (kind === "identity") {
+      try {
+        const direct = await readIdentityDirect(account);
+        if (direct) return {...identity, ...direct};
+      } catch {}
+      return identity;
+    }
     if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum()};
     if (kind === "grades") {
       const currentTerm = termKey(document.body.innerText);
