@@ -21,7 +21,7 @@
 
 1. [接口总览](接口总览.md)：HTTP 路由、鉴权、Java ↔ WebView、存储、外部接口边界；**3.2 节有目录同步约定**
 2. [猫咪功能实现文档](猫咪功能实现文档.md)：猫咪接口、公审、纠错、排行榜、表结构
-3. [server/README.md](server/README.md)：全新服务器部署、Nginx、systemd、OTA、后台
+3. [server/README.md](../server/README.md)：全新服务器部署、Nginx、systemd、OTA、后台
 
 ## 当前功能
 
@@ -41,7 +41,7 @@ Python 3.13 / venv313
 数据：/var/lib/nynu-campus/
 ```
 
-涉及数据库结构的更新，先备份数据库和媒体，停止写入，部署匹配的源码，运行迁移并检查结构版本，再启动服务。仅更新 APK 时核对 OTA 清单与签名包的 SHA-256。具体命令见 [服务器部署与导出](server/README.md)。
+涉及数据库结构的更新，先备份数据库和媒体，停止写入，部署匹配的源码，运行迁移并检查结构版本，再启动服务。仅更新 APK 时核对 OTA 清单与签名包的 SHA-256。具体命令见 [服务器部署与导出](../server/README.md)。
 
 ## 当前限制
 
