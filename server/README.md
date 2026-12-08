@@ -11,6 +11,7 @@ server/
 ├── wsgi.py                     Gunicorn/WSGI 适配层
 ├── gunicorn.conf.py            Gunicorn 多进程配置
 ├── migrate.py                  数据库初始化和结构检查
+├── export_photos.py             按 V2 相册归属导出照片
 ├── promote_device.py           设备提权 CLI
 ├── warm_caches.py              从原图预生成 360px/1080px WebP
 ├── requirements.txt            Python 依赖（Pillow、Gunicorn）
@@ -135,7 +136,7 @@ https://cat.example.com/nynu/admin/devices
 - 管理员可在后台提权、查看公审历史、纠错记录和变更记录
 - **猫咪名单以服务器 `cats` 表为准**：App 内置的 `cats-data.js` 只是首屏快照，联网后按目录裁剪，服务器上删掉的猫在 App 里也会消失（冷启动不会复活）
 - 改完名单要同步内置快照：`python tools/_sync_seed.py` 会用生产目录重写 `cats-data.js`，再重新打包；否则新装用户会先看到旧名单
-- 新增猫用 `/v1/admin/cat`（`action=create`）或后台；**删除猫目前没有 admin 接口**，直接改库，并同时清理 `cat_photos`、`cat_votes`、公审任务、申诉引用和 `cats/{original,thumb,view,browse}` 下的文件；`catalog_state.revision` 由触发器自增，客户端下次同步就会收到 `removed`
+- 新增猫用 `/v1/admin/cat`（`action=create`）或后台。移除旧分类前，先备份并核对 `cat_photos.cat_id` 和 `cat_photo_tags.cat_id` 是否仍引用它。仅换归属时不要删除照片主记录或媒体文件；多猫照片可能仍属于其他相册。
 - 如果要批量导入，使用受 Basic Auth 保护的 `/v1/admin/import` 和 `/v1/admin/preview`
 
 ## 纠错与自动修改
@@ -281,6 +282,12 @@ sudo systemctl is-active nynu-campus
 ```
 
 数据库版本 2 新增 `cat_photo_tags` 关联表和相册视图，已有单猫照片保留原归属。新后端兼容旧客户端的公审请求。部署自定义实例时，迁移命令应使用服务实际配置的 `NYNU_DB`。
+
+V2 相册归属以 `cat_gallery_members` 为准：
+
+- 单猫照片在 `cat_photos` 中直接关联该猫（`group_photo=0`），同一归属不要再重复写入已通过的照片标签。
+- 多猫照片在 `cat_photos` 保留一条主记录（`group_photo=1`）；`cat_photos.cat_id` 指向一个实际已关联的猫，展示归属由 `cat_photo_tags` 中的已通过标签决定。每张原图只保存一份。
+- `_多猫`（`cat-multi`）是旧导入占位分类，新部署无需创建。清理历史库时，先按已核实的标签迁移主记录，保留多猫标签；确保旧分类不再被引用后，才能移除该分类。不要按旧分类批量删除照片。
 
 ## 备份与恢复
 
