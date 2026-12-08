@@ -1842,6 +1842,8 @@ function todayUtilityCard(label, glyph, content, action, link, control = "", car
     '<div class="today-mini-footer">' + btn(esc(link) + " " + icon("arrow"), action) + '</div></section>';
 }
 
+window.nynuUtilityCard = todayUtilityCard;
+
 function libraryEntry() {
   if (!nativeApp || typeof window.CampusAccount?.libraryCall !== "function") return "";
   const {content, loading, refreshable} = libraryPersonal.todaySummary();
@@ -2109,6 +2111,7 @@ function home() {
       {id: "water", html: waterEntry()},
       {id: "ujing", html: ujingEntry()},
       {id: "dryer", html: dryerEntry()},
+      {id: "ac", html: window.acCard ? window.acCard() : ""},
       {id: "library", html: libraryEntry()},
       {id: "grades", html: todayUtilityCard("成绩查询", "chart", '<p class="today-mini-empty">本学期和历史成绩</p>',
         "grades", "查看成绩", "", "grades")},
@@ -2467,22 +2470,49 @@ window.refreshSystemTheme = () => {
   if (themeMode === "system" && resolvedTheme() !== document.documentElement.dataset.theme) applyTheme();
 };
 themeMedia.addEventListener("change", window.refreshSystemTheme);
+let lastHomeScroll = -Infinity;
+let homeRenderTimer = 0;
+window.addEventListener("scroll", () => {
+  if (tab === "home") lastHomeScroll = performance.now();
+}, {passive:true});
+
 function render() {
   if (deferRenderDuringSwipe()) return;
+  const main = $("main");
+  const homeScrollQuiet = performance.now() - lastHomeScroll;
+  if (tab === "home" && homeScrollQuiet < 160 && main.querySelector(".today-sidecards")) {
+    clearTimeout(homeRenderTimer);
+    homeRenderTimer = setTimeout(() => {
+      if (tab === "home") render();
+    }, Math.ceil(160 - homeScrollQuiet));
+    return;
+  }
+  clearTimeout(homeRenderTimer);
   document.querySelector('meta[name="theme-color"]').content =
     document.documentElement.dataset.theme === "light" ? "#e7edf7" : "#2b3036";
   document.body.classList.toggle("schedule-page", tab === "grid");
   document.body.classList.toggle("school-login-screen", tab === "schoolLogin");
+  document.body.classList.toggle("today-page", tab === "home");
+  document.body.classList.toggle("ac-full-page", tab === "ac");
   const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage, water: water.page, ujing: ujing.page,
     power: dormPower.page, library: library.page, libraryDetail: library.detailPage, libraryPersonal: libraryPersonal.page,
-    trajectory: trajectory.page, curriculum: curriculum.page, cats: catsPage };
+    trajectory: trajectory.page, curriculum: curriculum.page, cats: catsPage, ac: window.acPage };
   const dockTab = tab === "exams" ? "grid" : tab;
   const selectedTab = tabs.some(([name]) => name === dockTab) ? dockTab : "home";
-  const main = $("main");
   const content = pages[tab]();
   const pills = tab === "ujing" || tab === "grid" || tab === "curriculum" ? captureOptionPills(main) : null;
-  main.innerHTML = content;
+  // Keep the mounted remote during periodic home refreshes and theme updates.
+  const mountedRemote = tab === "home" && main.querySelector('[data-card="ac"]');
+  if (tab === "ac") {
+    if (main.firstElementChild !== content) main.replaceChildren(content);
+  } else if (mountedRemote) {
+    const fragment = document.createElement("template");
+    fragment.innerHTML = content;
+    fragment.content.querySelector('[data-card="ac"]')?.replaceWith(mountedRemote);
+    main.replaceChildren(fragment.content);
+  } else main.innerHTML = content;
   if (pills) placeOptionPills(main, pills);
+  else if (tab === "home" || tab === "ac") placeOptionPills(main, new Map());
   if (tab === "library") library.queueMore();
   queueSwipePreparation();
   updateSyncClocks();
@@ -2580,6 +2610,7 @@ function openSheet(label, body, actions = "", includeClose = true) {
     "</div>";
   showSheetDialog(d, label);
 }
+window.nynuOpenSheet = openSheet;
 function got(name, refreshOnArrival = true) {
   if (tab === "schoolLogin" && name !== tab &&
       (schoolLoginFlow.busy || (nativeApp && !window.campusPreviewTime && !validSchoolAccount(activeSchoolAccount)))) return;
@@ -3129,7 +3160,19 @@ async function removeSchoolAccount(index) {
     notice("已移除学校账号");
   } catch { notice("无法移除本机记录，请重试"); }
 }
+let acReturnScroll = 0;
+function returnFromAc() {
+  got("home", false);
+  window.scrollTo(0, acReturnScroll);
+  document.querySelector('[data-card="ac"] [data-act="ac-open"]')?.focus({preventScroll:true});
+}
 function act(a) {
+  if (a === "ac-open" && tab === "home") { acReturnScroll = window.scrollY; got("ac", false); return; }
+  if (a === "ac-back" && tab === "ac") { returnFromAc(); return; }
+  if (a.startsWith("ac-")) {
+    if (tab === "ac" || (tab === "home" && /^ac-(power|temp-(up|down)|toggle-mode)$/.test(a))) window.acAction?.(a);
+    return;
+  }
   if (a.startsWith("cat-")) { cats.action(a); return; }
   if (a === "dryer-scan") {
     const opened = window.CampusAccount?.openAlipay?.(
@@ -3489,7 +3532,7 @@ document.addEventListener("keydown", event => {
 });
 document.addEventListener("click", (e) => {
   const button = e.target.closest("[data-act]");
-  if (button) act(button.dataset.act);
+  if (button && !button.disabled) act(button.dataset.act);
 });
 document.addEventListener("input", event => {
   if (event.target.id === "dorm-room-search") { dormPower.search(event.target); return; }
@@ -3582,6 +3625,7 @@ window.dismissOrHome = () => {
     return true;
   }
   if (tab === "schoolLogin") return schoolLoginFlow.busy;
+  if (tab === "ac") { returnFromAc(); return true; }
   if (tab === "cats") {
     if (window.cats?.back?.()) return true;
   }
@@ -3786,6 +3830,7 @@ queueMicrotask(refreshVisibleData);
   function beginDrag() {
     if (!pending) return;
     const {card, list} = pending;
+    if (!card.isConnected) { cancelPending(); return; }
     const rect = card.getBoundingClientRect();
     const placeholder = document.createElement("div");
     placeholder.className = "today-card-placeholder";
@@ -3807,6 +3852,7 @@ queueMicrotask(refreshVisibleData);
     card.classList.add("dragging");
     list.classList.add("card-dragging");
     document.body.classList.add("card-dragging");
+    document.addEventListener("touchmove", blockCardDragScroll, {passive:false});
     if (navigator.vibrate) navigator.vibrate(10);
   }
 
@@ -3814,6 +3860,7 @@ queueMicrotask(refreshVisibleData);
     clearTimeout(timer);
     timer = 0;
     if (drag) {
+      document.removeEventListener("touchmove", blockCardDragScroll);
       const active = drag;
       const slot = active.placeholder.getBoundingClientRect();
       const dx = slot.left - active.originLeft;
@@ -3824,13 +3871,13 @@ queueMicrotask(refreshVisibleData);
       drag = null;
       pending = null;
       setTimeout(() => {
+        document.body.classList.remove("card-dragging");
         if (!active.card.isConnected || !active.placeholder.isConnected) return;
         active.list.insertBefore(active.card, active.placeholder);
         active.placeholder.remove();
         active.card.classList.remove("dragging");
         active.card.style.cssText = "";
         active.list.classList.remove("card-dragging");
-        document.body.classList.remove("card-dragging");
         saveHomeCardOrder(active.list);
       }, 190);
       if (event?.cancelable) event.preventDefault();
@@ -3862,7 +3909,6 @@ queueMicrotask(refreshVisibleData);
       return;
     }
     if (event.pointerId !== drag.pointerId) return;
-    if (event.cancelable) event.preventDefault();
     const dx = event.clientX - startX;
     const dy = event.clientY - startY;
     drag.transform = "translate3d(" + dx + "px," + dy + "px,0) scale(1.02)";
@@ -3911,18 +3957,16 @@ queueMicrotask(refreshVisibleData);
     if ((!after && drag.placeholder.nextSibling === target) ||
         (after && target.nextSibling === drag.placeholder)) return;
     drag.list.insertBefore(drag.placeholder, after ? target.nextSibling : target);
-  }, {passive: false});
+  }, {passive:true});
 
   document.addEventListener("pointerup", finishDrag);
   document.addEventListener("pointercancel", finishDrag);
-  document.addEventListener("touchmove", event => {
-    if (!drag) return;
+  function blockCardDragScroll(event) {
     if (event.cancelable) event.preventDefault();
-    event.stopPropagation();
-  }, {passive: false});
+  }
   document.addEventListener("scroll", () => {
-    if (!drag && Math.abs(window.scrollY - startScrollY) > 6) cancelPending();
-  }, true);
+    if (pending && !drag && Math.abs(window.scrollY - startScrollY) > 6) cancelPending();
+  }, {capture:true, passive:true});
   document.addEventListener("click", event => {
     if (Date.now() >= suppressClickUntil) return;
     event.preventDefault();

@@ -94,10 +94,12 @@ function prepareSwipe(track) {
 function queueSwipePreparation() {
   const track = $("main").querySelector(".swipe-track");
   if (!track) {
+    document.removeEventListener("touchmove", moveSwipe);
     preparedTrack = null;
     preparedPages.clear();
     return;
   }
+  document.addEventListener("touchmove", moveSwipe, {passive:false});
   // Mount the first pair in the same render as the timetable, before any touch.
   if ((tab === "grid" || isReviewSwipe(track)) && track !== preparedTrack) {
     prepareSwipe(track);
@@ -291,7 +293,7 @@ document.addEventListener("touchstart", event => {
     samples:[{x:point.clientX, time:event.timeStamp}], pages:preparedPages};
 }, {passive:true});
 
-document.addEventListener("touchmove", event => {
+function moveSwipe(event) {
   const drag = gesture;
   if (!drag || $("dialog").open || event.touches.length !== 1) return;
   const point = event.touches[0];
@@ -308,7 +310,7 @@ document.addEventListener("touchmove", event => {
   while (drag.samples.length > 1 && event.timeStamp - drag.samples[0].time > swipeFlickWindow) drag.samples.shift();
   drag.samples.push({x:point.clientX, time:event.timeStamp});
   updateSwipeFrame(drag);
-}, {passive:false});
+}
 
 document.addEventListener("click", event => {
   if (performance.now() < suppressTap && event.detail) {
@@ -357,7 +359,7 @@ function captureOptionPills(root) {
   return previous;
 }
 
-function placeOptionPills(root, previous) {
+function placeOptionPills(root, previous, changeDuration = 245) {
   for (const group of root.querySelectorAll("[data-option-group]")) {
     const pill = group.querySelector(".option-pill");
     const active = group.querySelector('button[aria-pressed="true"]');
@@ -372,7 +374,7 @@ function placeOptionPills(root, previous) {
     const from = previous.get(group.dataset.optionGroup);
     if (!from || swipeMotion.matches) continue;
     const changed = from.active !== active.dataset.act;
-    const duration = changed ? 245 : from.remaining;
+    const duration = changed ? changeDuration : from.remaining;
     if (duration < 16) continue;
     const {x, y, width, height} = from.bounds;
     pill.animate([

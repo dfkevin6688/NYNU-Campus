@@ -17,10 +17,13 @@ import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.widget.Button;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private volatile WebView screen;
     private volatile AccountBridge mainBridge;
+    private final ExecutorService acIrExecutor = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private AccountSync sync;
     private LearningInbox learningInbox;
@@ -318,6 +321,43 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public void cancelStatistics() { runOnUiThread(() -> network.cancelStats()); }
+
+        private AcIr acIr;
+
+        /** True when this phone has a consumer IR emitter and we can drive it. */
+        @JavascriptInterface public boolean acIrPreview() {
+            return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                    && android.os.Build.MODEL.contains("sdk_gphone");
+        }
+
+        @JavascriptInterface public boolean acIrSupported() {
+            if (acIrPreview()) return true;
+            if (acIr == null) acIr = new AcIr(MainActivity.this);
+            return acIr.available();
+        }
+
+        /** Carrier ranges the phone reports, e.g. "38000". Empty when there is no emitter. */
+        @JavascriptInterface public String acIrCarriers() {
+            if (acIr == null) acIr = new AcIr(MainActivity.this);
+            return acIr.carriers();
+        }
+
+        @JavascriptInterface public void acIrSendAsync(String id, String payload) {
+            if (mainBridge != this || id == null || !id.matches("[0-9]{1,16}")) return;
+            boolean preview = acIrPreview();
+            if (acIr == null) acIr = new AcIr(MainActivity.this);
+            AcIr emitter = acIr;
+            acIrExecutor.execute(() -> {
+                String reply = preview ? "ok|preview" : emitter.send(payload);
+                runOnUiThread(() -> {
+                    WebView view = screen;
+                    if (view != null && mainBridge == this && !isDestroyed()) {
+                        view.evaluateJavascript("window.acIrResult?.(" + JSONObject.quote(id) + ","
+                                + JSONObject.quote(reply) + ")", null);
+                    }
+                });
+            });
+        }
 
         /**
          * Save the original JPEG bytes returned by /v1/cats/photo into the system gallery.
@@ -1967,6 +2007,7 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (learningInbox != null) learningInbox.close();
         mainBridge = null;
+        acIrExecutor.shutdownNow();
         if (sync != null) sync.close();
         if (librarySync != null) librarySync.close();
         clearTrajectorySync();
