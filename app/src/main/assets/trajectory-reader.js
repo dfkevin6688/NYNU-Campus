@@ -4,11 +4,11 @@
   let page;
   try { page = frame?.contentDocument; } catch { return null; }
   if (!page || page.location.pathname !== "/CUS_TEMPLATE_NYNU/pc/index.html") return null;
-  const panel = page.querySelector(".xwgj-step");
-  if (panel?.querySelector("h3")?.textContent.trim() !== "轨迹明细") return null;
-  const portalAccount = /学号\s*[：:]\s*([a-z0-9-]{4,40})/i.exec(page.body.innerText)?.[1];
+  const portalAccount = /学号\s*[：:]\s*([a-z0-9-]{4,40})/i.exec(page.body?.innerText || "")?.[1];
   if (!portalAccount) return null;
   if (portalAccount.toLowerCase() !== account.toLowerCase()) return {accountMismatch: true};
+  const panel = page.querySelector(".xwgj-step");
+  if (panel?.querySelector("h3")?.textContent.trim() !== "轨迹明细") return {accountVerified: true};
   const records = [];
   for (const row of panel.querySelectorAll(".we-step__main")) {
     const time = row.querySelector(".we-step__title")?.textContent.trim() || "";
@@ -17,5 +17,5 @@
     records.push({time, place});
     if (records.length === 200) break;
   }
-  return records.length ? records : null;
+  return records.length ? records : {accountVerified: true};
 })

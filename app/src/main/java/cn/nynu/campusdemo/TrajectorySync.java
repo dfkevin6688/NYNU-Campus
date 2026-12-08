@@ -32,6 +32,7 @@ final class TrajectorySync {
     private final Handler callbacks = new Handler(Looper.getMainLooper());
     private int loginGeneration = -1;
     private int pageGeneration;
+    private int apiGeneration = -1;
 
     TrajectorySync(MainActivity host, FrameLayout root, String account, BiConsumer<String, String> completion)
             throws java.io.IOException {
@@ -44,6 +45,18 @@ final class TrajectorySync {
     }
 
     void start() {
+        callbacks.postDelayed(() -> finish(null, "读取轨迹超时，请重试"), 42000);
+        TrajectoryApi.fetch(account, (rows, mismatch) -> {
+            if (isClosed) return;
+            if (mismatch) finish(null, "门户登录的账号与当前校园账号不一致");
+            else if (rows != null && !"[]".equals(rows)) finish(rows, null);
+            else openPortal();
+        });
+    }
+
+    private boolean isClosed;
+
+    private void openPortal() {
         portal = new WebView(host);
         portal.setAlpha(0f);
         portal.setFocusable(false);
@@ -59,12 +72,14 @@ final class TrajectorySync {
         portal.setWebViewClient(new WebViewClient() {
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
                 pageGeneration++;
-
             }
             @Override public void onPageFinished(WebView view, String url) {
                 if (!url.equals(view.getUrl())) return;
                 if (isCampusLogin(Uri.parse(url))) signIn(account, submit);
-                else if (isPortal()) readTimeline(reader, pageGeneration, 30);
+                else if (isPortal()) {
+                    int ready = pageGeneration;
+                    callbacks.postDelayed(() -> { if (ready == pageGeneration) readViaApi(reader, ready); }, 1200);
+                }
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame() || allowed(request.getUrl())) return false;
@@ -80,7 +95,6 @@ final class TrajectorySync {
             }
         });
         root.addView(portal, 0, new FrameLayout.LayoutParams(-1, -1));
-        callbacks.postDelayed(() -> finish(null, "读取轨迹超时，请重试"), 42000);
         portal.loadUrl(PORTAL);
     }
 
@@ -151,12 +165,31 @@ final class TrajectorySync {
         return allowed(page) && "ehall.nynu.edu.cn".equals(page.getHost()) && "/dz2/index.html".equals(page.getPath());
     }
 
-    private void readTimeline(String reader, int generation, int retries) {
+    private void readViaApi(String reader, int generation) {
+        if (generation != pageGeneration || generation == apiGeneration || !isPortal()) return;
+        apiGeneration = generation;
+        TrajectoryApi.fetch(account, (rows, mismatch) -> {
+            if (generation != pageGeneration || !isPortal()) return;
+            if (mismatch) {
+                finish(null, "门户登录的账号与当前校园账号不一致");
+            } else if (rows != null && !"[]".equals(rows)) {
+                finish(rows, null);
+            } else {
+                readDomTimeline(reader, generation, 30, "[]".equals(rows));
+            }
+        });
+    }
+
+    private void readDomTimeline(String reader, int generation, int retries, boolean apiEmpty) {
         if (generation != pageGeneration || !isPortal()) return;
         portal.evaluateJavascript(reader, value -> {
             if (generation != pageGeneration || !isPortal()) return;
             if ("{\"accountMismatch\":true}".equals(value)) {
                 finish(null, "门户登录的账号与当前校园账号不一致");
+                return;
+            }
+            if (apiEmpty && "{\"accountVerified\":true}".equals(value)) {
+                finish("[]", null);
                 return;
             }
             try {
@@ -165,18 +198,19 @@ final class TrajectorySync {
                     return;
                 }
             } catch (JSONException ignored) { }
-            if (retries > 0) callbacks.postDelayed(() -> readTimeline(reader, generation, retries - 1), 600);
+            if (retries > 0) callbacks.postDelayed(() -> readDomTimeline(reader, generation, retries - 1, apiEmpty), 600);
             else finish(null, "学校门户暂未返回轨迹记录，请稍后重试");
         });
     }
 
     private void finish(String rows, String error) {
-        if (portal == null) return;
+        if (isClosed) return;
         close();
         completion.accept(rows, error);
     }
 
     void close() {
+        isClosed = true;
         pageGeneration++;
         callbacks.removeCallbacksAndMessages(null);
         if (portal == null) return;

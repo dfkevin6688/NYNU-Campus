@@ -54,9 +54,16 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
   async function academicPage(relative) {
     const base = academicPrefix();
     if (!base) return null;
-    const reply = await fetch(base + relative, {credentials: "same-origin"});
-    if (!reply.ok) return null;
-    const buffer = await reply.arrayBuffer();
+    const buffer = await new Promise(resolve => {
+      const request = new XMLHttpRequest();
+      request.open("GET", base + relative);
+      request.responseType = "arraybuffer";
+      request.timeout = 4500;
+      request.onload = () => resolve(request.status === 200 ? request.response : null);
+      request.onerror = request.ontimeout = () => resolve(null);
+      request.send();
+    });
+    if (!buffer) return null;
     let html;
     try { html = new TextDecoder("gbk").decode(buffer); }
     catch { html = new TextDecoder("utf-8").decode(buffer); }
@@ -285,42 +292,140 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const report = doc.querySelector("#frmReport"), query = doc.querySelector("#btnQry");
     if (!report || !query) throw new Error("教务成绩查询界面未加载");
     const before = report.contentDocument;
-    const beforeSrc = report.getAttribute("src") || "";
     query.click();
-
-    // Fast path: wait for the data URL, fetch it directly and parse without rendering.
-    const dataUrl = await (async () => {
-      const until = Date.now() + 12000;
-      do {
-        const src = report.getAttribute("src") || "";
-        if (src && src !== beforeSrc && src.includes("stuckcj_data")) return src;
-        await new Promise(resolve => setTimeout(resolve, 120));
-      } while (Date.now() < until);
-      return "";
-    })();
-
-    let parsed = null;
-    if (dataUrl) {
-      try {
-        const reply = await fetch(dataUrl, {credentials: "same-origin"});
-        if (reply.ok) {
-          const html = await reply.text();
-          parsed = new DOMParser().parseFromString(html, "text/html");
-        }
-      } catch {}
-    }
-
-    let result = parsed;
-    if (!result) {
-      result = await waitFor(() => {
-        const frame = report.contentDocument;
-        return frame && frame !== before && frame.readyState === "complete" &&
-          frame.location.pathname.endsWith("/student/xscj.stuckcj_data.jsp") && frame;
-      }, "教务成绩单未加载完成", 20000);
-    }
+    // The form navigates the result frame without necessarily changing its src attribute.
+    const result = await waitFor(() => {
+      const frame = report.contentDocument;
+      return frame && frame !== before && frame.readyState === "complete" &&
+        frame.location.pathname.endsWith("/student/xscj.stuckcj_data.jsp") && frame;
+    }, "教务成绩单未加载完成", 20000);
     const admission = bodyText(result).match(/入学(?:日期|时间|年份|学年)\s*[：:]\s*(\d{4})/);
     return {grades: parseReport(result, account), ...(admission ? {admissionYear: +admission[1]} : {})};
   }
+
+  async function readClassrooms(query) {
+    if (!["time", "room"].includes(query?.mode) ||
+        !["filters", "rooms", "search"].includes(query.op)) throw new Error("空教室查询条件有误");
+    const byRoom = query.mode === "room";
+    const stem = byRoom ? "dykb.fjsickkxzcjc" : "dykb.fzcjcckkxjsi";
+    const base = academicPrefix();
+    if (!base) throw new Error("教务查询入口未加载");
+    const frame = document.createElement("iframe");
+    frame.style.cssText = "position:absolute;left:-2000px;width:1200px;height:800px;border:0";
+    frame.setAttribute("aria-hidden", "true");
+    frame.src = base + "kbbp/" + stem + ".html?menucode=" + (byRoom ? "SB12" : "SB11");
+    document.body.append(frame);
+    try {
+      const doc = await waitFor(() => {
+        const loaded = frame.contentDocument;
+        const term = loaded?.getElementById("xnxq");
+        const campus = loaded?.getElementById("selXQ");
+        return loaded?.readyState === "complete" && loaded.getElementById("btnQry") &&
+          term?.options.length && [...(campus?.options || [])].some(o => o.value) && loaded;
+      }, "学校空教室查询页面未加载");
+      const get = id => doc.getElementById(id);
+      const options = id => [...(get(id)?.options || [])].filter(o => o.value && text(o))
+        .slice(0, 300).map(o => [o.value, text(o)]);
+      function select(id, value, label) {
+        const control = get(id);
+        if (!control || typeof value !== "string" || ![...control.options].some(o => o.value === value)) {
+          throw new Error("学校系统没有所选" + label + "，请重新选择");
+        }
+        if (control.value === value) return;
+        control.value = value;
+        control.dispatchEvent(new frame.contentWindow.Event("change", {bubbles:true}));
+      }
+      if (query.term) select("xnxq", query.term, "学期");
+      if (query.campus) select("selXQ", query.campus, "校区");
+      const buildingId = byRoom ? "selLF" : "sel_lf";
+      // The school's campus selector can rebuild the building options.
+      await waitFor(() => options(buildingId).length, "学校未返回该校区的教学楼");
+      if (query.op === "filters") return {
+        defaultTerm:get("xnxq").value,
+        terms:options("xnxq"), campuses:options("selXQ"), buildings:options(buildingId), types:options("selJSLX")
+      };
+      if (query.building) select(buildingId, query.building, "教学楼");
+      if (byRoom) {
+        if (!query.building) throw new Error("请先选择教学楼");
+        const rooms = await waitFor(() => {
+          const list = options("selJSI");
+          return list.length ? list : null;
+        }, "学校未返回该教学楼的教室", 6000);
+        if (query.op === "rooms") return {rooms};
+        select("selJSI", query.room, "教室");
+      }
+      if (query.op !== "search" || !/^(?:[1-9]|[12]\d|30)$/.test(query.week)) {
+        throw new Error("请选择有效周次");
+      }
+      get("txtZC").value = query.week;
+      if (!byRoom) {
+        if (!/^[1-7]$/.test(query.day) || !/^(?:[1-9]|1[0-2])$/.test(query.from) ||
+            !/^(?:[1-9]|1[0-2])$/.test(query.to) || Number(query.from) > Number(query.to)) {
+          throw new Error("请选择有效的星期和起止节次");
+        }
+        select("selZ", query.day, "起始星期");
+        select("selZ2", query.day, "结束星期");
+        const periods = Array.from({length:Number(query.to) - Number(query.from) + 1}, (_, i) => Number(query.from) + i);
+        get("selDJ").value = periods.join(",");
+        get("hidDJ").value = periods.join(",");
+        if (query.type) select("selJSLX", query.type, "教室类型");
+        if (get("chkBHSZWLYDJS")) get("chkBHSZWLYDJS").checked = true;
+      } else {
+        get("rad_xj")?.click();
+        if (get("lyjc")) get("lyjc").checked = true;
+      }
+      const report = get("frmReport");
+      if (!report) throw new Error("学校空教室结果框未加载");
+      get("btnQry").click();
+      const result = await waitFor(() => {
+        const loaded = report.contentDocument;
+        return loaded?.readyState === "complete" && loaded.location.pathname.endsWith("/" + stem + "_data.jsp") && loaded;
+      }, "学校尚未返回空教室查询结果", 16000);
+      return byRoom ? classroomPeriods(result) : availableClassrooms(result);
+    } finally {
+      frame.remove();
+    }
+  }
+
+  function availableClassrooms(doc) {
+    const tables = [...doc.querySelectorAll("table")].filter(t => {
+      const cells = t.rows[0]?.cells;
+      return text(cells?.[0]) === "教室" && text(cells?.[1]) === "容量";
+    });
+    const reportText = doc.body?.innerText || "";
+    if (!tables.length && !/空闲教室一览表|无符合条件|没有.*空闲教室|无记录/.test(reportText)) {
+      throw new Error("学校返回的空教室列表格式有变化");
+    }
+    const rooms = new Map();
+    for (const table of tables) {
+      for (const row of [...table.rows].slice(1)) {
+        for (let i = 0; i + 1 < row.cells.length; i += 2) {
+          const name = text(row.cells[i]).replace(/^(\S+)\s+(?=\1)/, "").replace(/\s+/g, " ");
+          const capacity = text(row.cells[i + 1]);
+          if (name && name.length <= 100) rooms.set(name, {name, capacity});
+        }
+      }
+    }
+    return {available:[...rooms.values()].slice(0, 1000), more:rooms.size > 1000};
+  }
+
+  function classroomPeriods(doc) {
+    const table = [...doc.querySelectorAll("table")].find(t => text(t.rows[0]).includes("空闲节次"));
+    if (!table) {
+      if (/无符合条件|无记录|未查到/.test(doc.body?.innerText || "")) return {schedule:[]};
+      throw new Error("学校返回的教室节次格式有变化");
+    }
+    const schedule = [];
+    for (const row of [...table.rows].slice(2)) {
+      const cells = [...row.cells];
+      if (cells.length !== 12 && cells.length !== 8) continue;
+      const period = text(cells.at(-8));
+      const unavailable = cells.slice(-7).map(c => c.style.backgroundColor === "red");
+      schedule.push({period, unavailable});
+    }
+    return {schedule};
+  }
+
   try {
     if (location.origin !== portal) return {code:"login_required", error:"请重新登录学校账号"};
     const header = await waitFor(() => [...document.querySelectorAll("footer .header-user label, .header-user")]
@@ -332,6 +437,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const schoolName = rawName.trim();
     const identity = {schoolAccount: account,
       schoolName: /^[\p{L}\p{M}][\p{L}\p{M} .·•’'-]{0,59}$/u.test(schoolName) ? schoolName : ""};
+    if (kind === "identity-basic") return identity;
     if (kind === "identity") {
       try {
         const direct = await readIdentityDirect(account);
@@ -339,6 +445,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       } catch {}
       return identity;
     }
+    if (kind === "classroom") return {...identity, classroom:await readClassrooms(timetable)};
     if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum()};
     if (kind === "grades") {
       const currentTerm = termKey(document.body.innerText);

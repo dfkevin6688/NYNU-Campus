@@ -1384,6 +1384,16 @@ body.card-dragging { overflow:hidden; overscroll-behavior:none; }
   font-size:calc(12px * var(--font-scale)); font-variant-numeric:tabular-nums; }
 .trajectory-last-sync time { color:var(--accent); }
 .trajectory-status { margin:0 0 8px; }
+.classroom-modes.curriculum-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); margin-bottom:12px; }
+.classroom-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:12px; }
+.classroom-form label { display:grid; gap:5px; min-width:0; color:var(--muted); }
+.classroom-form select { width:100%; min-height:42px; padding:6px 8px; color:var(--ink); background:var(--pane);
+  border:1px solid var(--rule); border-radius:10px; font:inherit; }
+.classroom-submit { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.classroom-submit .foot { flex-basis:100%; margin:0; }
+.classroom-timetable { width:100%; border-collapse:collapse; margin-top:8px; text-align:center; }
+.classroom-timetable :is(th,td) { padding:6px 2px; border-bottom:1px solid var(--rule); }
+.classroom-free { color:var(--accent); font-weight:700; }
 .heading:has(> .curriculum-refresh) { padding-right:0; justify-content:space-between; gap:10px; }
 .curriculum-refresh { flex:none; }
 .curriculum-tabs { position:relative; display:grid; grid-template-columns:repeat(4,minmax(0,1fr));

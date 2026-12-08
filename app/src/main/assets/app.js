@@ -1857,24 +1857,31 @@ const trajectory = (() => {
   const dayFolds = new Map();
   const supported = () => nativeApp && typeof window.CampusAccount?.syncTrajectory === "function";
   const timePattern = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
-  const cacheKey = account => "nynu-trajectory-v1:" + account.toLowerCase();
+  const cacheKey = account => "nynu-trajectory-v2:" + account.toLowerCase();
+  const oldCacheKey = account => "nynu-trajectory-v1:" + account.toLowerCase();
+  const eventKey = row => row.time + "\n" + row.place;
   function clean(records) {
     if (!Array.isArray(records)) return [];
     const seen = new Set();
     return records.filter(record => {
       if (typeof record?.time !== "string" || !timePattern.test(record.time) ||
           typeof record.place !== "string" || !record.place.trim() || record.place.length > 120) return false;
-      const key = record.time + "\n" + record.place;
+      if (record.direction !== undefined && record.direction !== "" &&
+          record.direction !== "in" && record.direction !== "out") return false;
+      if (record.gate !== undefined && (typeof record.gate !== "string" || record.gate.length > 40)) return false;
+      const key = eventKey(record) + "\n" + (record.direction || "") + "\n" + (record.gate || "");
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     }).sort((a, b) => b.time.localeCompare(a.time)).slice(0, 500);
   }
+  const label = row => (row.direction === "in" ? "进 " : row.direction === "out" ? "出 " : "") +
+    (row.place || "") + (row.gate ? " · " + row.gate : "");
   function loadCache() {
     const account = validSchoolAccount(activeSchoolAccount) ? activeSchoolAccount : null;
     if (account === loadedAccount) return;
     loadedAccount = account;
-    const cached = account ? readAcademicCache(cacheKey(account)) : null;
+    const cached = account ? readAcademicCache(cacheKey(account)) || readAcademicCache(oldCacheKey(account)) : null;
     rows = clean(cached?.rows);
     savedAt = Number.isSafeInteger(cached?.at) && cached.at > 0 && cached.at <= Date.now() ? cached.at : 0;
   }
@@ -1884,16 +1891,24 @@ const trajectory = (() => {
     pending = null;
     clearTimeout(timer);
     if (account !== activeSchoolAccount) return;
-    let incoming = [];
-    if (!error && typeof raw === "string" && raw.length <= 40000) {
-      try { incoming = clean(JSON.parse(raw)); } catch {}
-    }
-    if (incoming.length) {
-      rows = clean([...incoming, ...rows]);
-      const at = Date.now();
+    let incoming = null;
+    if (!error && typeof raw === "string" && raw.length <= 120000) {
       try {
-        localStorage.setItem(cacheKey(account), JSON.stringify({at, rows}));
-        savedAt = at;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = clean(parsed);
+          if (!parsed.length || valid.length) incoming = valid;
+        }
+      } catch {}
+    }
+    if (incoming) {
+      const combined = [...incoming, ...rows];
+      const detailed = new Set(combined.filter(row => row.direction || row.gate).map(eventKey));
+      rows = clean(combined.filter(row => row.direction || row.gate || !detailed.has(eventKey(row))));
+      savedAt = Date.now();
+      try {
+        localStorage.setItem(cacheKey(account), JSON.stringify({at:savedAt, rows}));
+        localStorage.removeItem(oldCacheKey(account));
       } catch { issue = "已读取，暂时无法保存到本机"; }
     } else if (!autoRetry && /统一认证未完成/.test(error || "")) {
       issue = "";
@@ -1908,9 +1923,9 @@ const trajectory = (() => {
     if (!supported()) return "";
     loadCache();
     const content = rows.length ? '<div class="today-summary today-trajectory">' + rows.slice(0, 2).map(row =>
-      '<div><strong title="' + esc(row.place) + '">' + esc(row.place) +
+      '<div><strong title="' + esc(label(row)) + '">' + esc(label(row)) +
       '</strong><small>' + esc(row.time.slice(5, 16)) + '</small></div>').join("") + '</div>' :
-      '<p class="today-mini-empty">查看校园地点和时间</p>';
+      '<p class="today-mini-empty">' + (savedAt ? "暂无轨迹记录" : "查看校园地点和时间") + '</p>';
     const refresh = refreshButton("刷新行为轨迹", "trajectory-read",
       {loading:!!pending, style:"tinybtn today-refresh"});
     return todayUtilityCard("行为轨迹", "pin", content, "go-trajectory", "查看轨迹", refresh, "trajectory");
@@ -1933,7 +1948,7 @@ const trajectory = (() => {
         '<div id="trajectory-day-' + esc(day) + '" class="dorm-fold-body' + (open ? " expanded" : "") + '"' +
         (open ? "" : ' inert aria-hidden="true"') + '><div class="dorm-fold-inner"><ol class="trajectory-events">' +
         events.map(row => '<li><time datetime="' + esc(row.time.replace(" ", "T")) + '">' +
-          esc(row.time.slice(11)) + '</time><strong>' + esc(row.place) + '</strong></li>').join("") +
+          esc(row.time.slice(11)) + '</time><strong>' + esc(label(row)) + '</strong></li>').join("") +
         '</ol></div></div></section>';
     }).join("");
     const last = savedAt ? new Date(savedAt) : null;
@@ -1942,7 +1957,7 @@ const trajectory = (() => {
     }).format(last) : "";
     const lastSync = last ? '<div class="trajectory-last-sync"><span>上次同步</span><time datetime="' +
       last.toISOString() + '">' + esc(timestamp) + '</time></div>' : "";
-    const status = pending ? "正在读取轨迹…" : issue || (savedAt ? "" : "尚未读取轨迹");
+    const status = pending ? "正在读取轨迹…" : issue || (savedAt ? rows.length ? "" : "暂无轨迹记录" : "尚未读取轨迹");
     const refresh = refreshButton(rows.length ? "刷新行为轨迹" : "读取行为轨迹", "trajectory-read", {loading:!!pending});
     const controls = '<div class="trajectory-heading-actions">' + lastSync + refresh + '</div>';
     const sync = status ? '<p class="foot trajectory-status" role="status">' + esc(status) + '</p>' : "";
@@ -1985,7 +2000,11 @@ const trajectory = (() => {
     issue = "";
     dayFolds.clear();
   }
-  return {card, page, open, toggle, clear, forget: account => localStorage.removeItem(cacheKey(account))};
+  function forget(account) {
+    localStorage.removeItem(cacheKey(account));
+    localStorage.removeItem(oldCacheKey(account));
+  }
+  return {card, page, open, toggle, clear, forget};
 })();
 
 const curriculum = (() => {
@@ -2062,7 +2081,7 @@ const curriculum = (() => {
 })();
 
 const HOME_CARD_ORDER_KEY = "nynu-home-card-order-v1";
-const HOME_CARD_DEFAULT = ["power", "homework", "water", "ujing", "library", "grades", "trajectory", "curriculum"];
+const HOME_CARD_DEFAULT = ["power", "homework", "water", "ujing", "library", "grades", "trajectory", "curriculum", "classroom"];
 
 function homeCardOrder() {
   let saved = [];
@@ -2117,6 +2136,7 @@ function home() {
         "grades", "查看成绩", "", "grades")},
       {id: "trajectory", html: trajectory.card()},
       {id: "curriculum", html: curriculum.card()},
+      {id: "classroom", html: classrooms.card()},
     ]).map(card => card.html).join("") + '</div>';
 }
 function timetableDate(day, selectedWeek = week) {
@@ -2496,7 +2516,7 @@ function render() {
   document.body.classList.toggle("ac-full-page", tab === "ac");
   const pages = { home, grid: schedule, tasks, profile, schoolLogin: schoolLoginPage, grades: gradesPage, exams: examsPage, water: water.page, ujing: ujing.page,
     power: dormPower.page, library: library.page, libraryDetail: library.detailPage, libraryPersonal: libraryPersonal.page,
-    trajectory: trajectory.page, curriculum: curriculum.page, cats: catsPage, ac: window.acPage };
+    trajectory: trajectory.page, curriculum: curriculum.page, classroom: classrooms.page, cats: catsPage, ac: window.acPage };
   const dockTab = tab === "exams" ? "grid" : tab;
   const selectedTab = tabs.some(([name]) => name === dockTab) ? dockTab : "home";
   const content = pages[tab]();
@@ -2767,6 +2787,7 @@ const providers = {
   account: {label: "学校账号", user: "学号", icon: "grid", purpose: "同步本学期课表", progress: "正在同步课表…", success: "课表已同步"},
   grades: {label: "学校账号", user: "学号", icon: "book", purpose: "查询入学以来的本人有效成绩", progress: "正在同步成绩…", success: "成绩已同步"},
   curriculum: {label: "学校账号", progress: "正在检索培养方案…", success: "培养方案已获取"},
+  classroom: {label: "学校教务", success: "查询完成"},
   chaoxing: {label: "学习通", user: "手机号", icon: "book", purpose: "同步本学期的待做作业", progress: "正在同步作业…", success: "作业已同步"},
   "school-cookie": {label: "学校账号", user: "学号", icon: "profile", purpose: "同步姓名与学号", progress: "正在同步学校账号…", success: "学校账号已同步"},
   "learning-cookie": {label: "学习通", progress: "正在更新 Cookie…", success: "学习通 Cookie 已更新"},
@@ -2834,6 +2855,11 @@ function accountForm(kind, issue = "", savedAccount = "", full = false, catalog 
 }
 document.addEventListener("submit", event => {
   const form = event.target;
+  if (form.matches(".classroom-form")) {
+    event.preventDefault();
+    classrooms.request("search");
+    return;
+  }
   if (form.matches(".water-login-form")) {
     event.preventDefault();
     water.action("water-login");
@@ -2964,7 +2990,7 @@ window.accountResult = (data, message, auth) => {
   if (message) reject(Object.assign(new Error(message), {auth}));
   else resolve(data);
 };
-async function runAccount(kind, credentials, quiet, full = false, manualSaved = false, catalog = false, inboxCourses = null) {
+async function runAccount(kind, credentials, quiet, full = false, manualSaved = false, catalog = false, inboxCourses = null, classroomQuery = null) {
   if (connection || loggingOut || (kind === "account" && tab !== "profile" && tab !== "schoolLogin")) return;
   connection = kind;
   if (credentials && kind === "chaoxing") resetLearningInbox();
@@ -2985,14 +3011,17 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
     const data = nativeApp ? await new Promise((resolve, reject) => {
       nativeResult = {resolve, reject};
       const expected = schoolBusy && validSchoolAccount(activeSchoolAccount) ? activeSchoolAccount : "";
+      const scope = classroomQuery ? JSON.stringify(classroomQuery) :
+        kind === "chaoxing" ? homeworkCourseScope(full, catalog, inboxCourses) : "";
       window.CampusAccount.connect(kind, credentials?.account || expected, credentials?.password || "",
-        kind === "chaoxing" ? homeworkCourseScope(full, catalog, inboxCourses) : "", !!credentials?.remember, manualSaved);
+        scope, !!credentials?.remember, manualSaved);
     }) : await desktopSync(kind, credentials);
     window.accountStage("save");
     if (kind === "account") {
       if (!window.acceptPortalWeek(data, true, true)) throw new Error("课表未保存，请重试");
     } else if (kind === "grades") acceptGrades(data);
     else if (kind === "curriculum") curriculum.accept(data);
+    else if (kind === "classroom") classrooms.accept(data);
     else if (kind === "chaoxing") {
       if (catalog || Array.isArray(data.courseCatalog)) receiveLearningCatalog(data.courseCatalog);
       if (inboxCourses) {
@@ -3067,6 +3096,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
     }
     else if (kind === "grades") gradeError = issue;
     else if (kind === "curriculum") curriculum.fail(issue);
+    else if (kind === "classroom") classrooms.fail(issue, needsLogin);
     else if (!quiet && !syncProgressProfileOnly(kind)) openSheet("同步未完成",
       esc(syncStages[syncHistory[kind].phases.at(-1).id] + " · " + issue),
       btn("重试", full ? "sync-homework-full" : "sync-retry-" + kind));
@@ -3080,6 +3110,7 @@ function clearSchoolData() {
   dormPower.clear();
   libraryPersonal.clear();
   trajectory.clear();
+  classrooms.reset();
   localStorage.setItem(schoolAccountsKey, JSON.stringify([...savedSchoolAccounts]));
   if (personal?.schoolLogin) {
     localStorage.removeItem("nynu-personal-week-v1");
@@ -3191,6 +3222,8 @@ function act(a) {
     curriculum.pick(Number(a.at(-1))); return;
   }
   if (a === "go-trajectory" && tab === "home") { got("trajectory"); return; }
+  if (a === "go-classroom" && tab === "home") { got("classroom"); classrooms.enter(); return; }
+  if (tab === "classroom" && a.startsWith("classroom-")) { classrooms.action(a.slice("classroom-".length)); return; }
   if (a === "trajectory-read" && (tab === "home" || tab === "trajectory")) { trajectory.open(); return; }
   if (tab === "trajectory" && a.startsWith("trajectory-toggle-")) { trajectory.toggle(a.slice("trajectory-toggle-".length)); return; }
   if (a === "school-page-saved" && tab === "schoolLogin" && (schoolCredentialStatus() & 1)) { void submitSchoolPage(null,true); return; }
@@ -3556,6 +3589,10 @@ document.addEventListener("input", event => {
   try { localStorage.setItem("nynu-font-scale", String(fontScale)); } catch {}
 });
 document.addEventListener("change", event => {
+  if (event.target.matches(".classroom-form select")) {
+    classrooms.change(event.target.name, event.target.value);
+    return;
+  }
   if (event.target.matches("[data-schedule-display]")) { saveScheduleDisplay(); return; }
   if (event.target.matches("[data-learning-course]")) { updateLearningChoiceCount(); return; }
   if (event.target.id === "remember-learning" || event.target.id === "remember-school") {

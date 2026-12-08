@@ -50,6 +50,9 @@ final class AccountSync {
     private static final String DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) "
             + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final String SCHOOL_LOGIN = "https://authserver.nynu.edu.cn/authserver/login";
+    private static final String SCHOOL_PORTAL = "https://vpn.nynu.edu.cn/";
+    private static final String SCHOOL_ACADEMIC_HOME = SCHOOL_PORTAL
+            + "http/77726476706e69737468656265737421feee52852d27265e67069ce29d51367b58d2/nysfjw/frame/homes.action";
     private final MainActivity host;
     private final FrameLayout root;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -61,6 +64,7 @@ final class AccountSync {
     private final boolean school, grades, curriculum, sessionOnly, power;
     private final String kind;
     private final String reader, submit, academicEntry, academicReader, loginState;
+    private final JSONObject classroomQuery;
     private final String powerMode, powerParams, powerRequestId;
     private String powerReader = "";
     private boolean powerInjected, powerAuthTried, powerLoggingIn;
@@ -117,6 +121,7 @@ final class AccountSync {
         this.school = !power && !kind.equals("chaoxing") && !kind.equals("learning-cookie");
         this.grades = kind.equals("grades");
         this.curriculum = kind.equals("curriculum");
+        this.classroomQuery = kind.equals("classroom") ? new JSONObject(scope) : null;
         this.sessionOnly = kind.endsWith("-cookie");
         this.requestedAccount = school ? account : "";
         this.account = account;
@@ -285,6 +290,7 @@ final class AccountSync {
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest request, WebResourceError error) {
                 if (v == web && request.isForMainFrame() && !expired()) {
+                    if (directSchoolEntry && retrySchoolPortal()) return;
                     String where = request.getUrl() == null ? "" : String.valueOf(request.getUrl().getHost());
                     // 改道登录会主动中断当前页，WebView 会以"未知错误"（ERR_ABORTED）回调，
                     // 这不是网络故障。
@@ -297,6 +303,7 @@ final class AccountSync {
             }
             @Override public void onReceivedHttpError(WebView v, WebResourceRequest request, WebResourceResponse response) {
                 if (v == web && request.isForMainFrame() && !expired()) {
+                    if (directSchoolEntry && retrySchoolPortal()) return;
                     int status = response.getStatusCode();
                     if (power) {
                         // 自动登录阶段停留的页面与电费无关，不据此判定失败。
@@ -326,8 +333,14 @@ final class AccountSync {
             web.loadUrl(POWER_ENTRY);
         } else if (school) {
             deadline = loginStarted + 120_000;
-            Runnable enter = () -> { if (!expired()) web.loadUrl("https://vpn.nynu.edu.cn/"); };
-            if (password.isEmpty()) enter.run();
+            Runnable enter = () -> { if (!expired()) web.loadUrl(SCHOOL_PORTAL); };
+            // Keep a live VPN ticket: clearing it forces a full SSO on every sync.
+            reusedSession = password.isEmpty() && hasSchoolSession();
+            if (reusedSession) {
+                directSchoolEntry = true;
+                web.loadUrl(SCHOOL_ACADEMIC_HOME);
+                handler.postDelayed(() -> { if (!readingSchedule) retrySchoolPortal(); }, 8000);
+            } else if (password.isEmpty()) enter.run();
             else clearSchoolSession(enter);
         } else {
             host.syncStep(learningStep);
@@ -358,6 +371,15 @@ final class AccountSync {
             case WebViewClient.ERROR_REDIRECT_LOOP: return "官方页面重复跳转";
             case WebViewClient.ERROR_UNSUPPORTED_SCHEME: return "遇到无法打开的跳转方式";
             default: return "网络连接失败";
+        }
+    }
+
+    private static boolean hasSchoolSession() {
+        try {
+            String cookies = CookieManager.getInstance().getCookie("https://vpn.nynu.edu.cn/");
+            return cookies != null && cookies.contains("wengine_vpn_ticketvpn_nynu_edu_cn=");
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -440,6 +462,16 @@ final class AccountSync {
             }
         }
     };
+    private boolean reusedSession;
+    private boolean sessionRetried;
+    private boolean directSchoolEntry;
+
+    private boolean retrySchoolPortal() {
+        if (!directSchoolEntry || web == null || expired()) return false;
+        directSchoolEntry = false;
+        handler.post(() -> { if (web != null && !expired()) web.loadUrl(SCHOOL_PORTAL); });
+        return true;
+    }
     private final Runnable poll = this::read;
     private void schedule() {
         schedule(300);
@@ -464,20 +496,30 @@ final class AccountSync {
         } else if (!school) {
             readLearningPage(u, path, current);
         } else if (path.endsWith("/authserver/login")) {
+            if (retrySchoolPortal()) return;
+            if (reusedSession && !sessionRetried && canUseSaved) {
+                // The reused ticket was stale: drop it once and go through the portal again.
+                sessionRetried = true;
+                clearSchoolSession(() -> { if (web != null && !expired()) web.loadUrl(SCHOOL_PORTAL); });
+                return;
+            }
             authenticate(current);
         } else if (school && path.endsWith("/nysfjw/frame/homes.action")) {
+            directSchoolEntry = false;
             if (!readingSchedule) {
                 host.syncStage("open");
                 readingSchedule = true;
                 String args = JSONObject.quote(requestedAccount);
                 String academic = "(" + academicReader + ")";
+                String identityKind = kind.equals("account") || sessionOnly ? "identity" : "identity-basic";
                 String load = sessionOnly ? "{...identity,session:true}"
+                        : classroomQuery != null ? academic + "('classroom'," + classroomQuery + "," + args + ")"
                         : grades || curriculum ? academic + "(" + JSONObject.quote(kind) + ",null," + args + ")"
                         : reader + ".then(async schedule=>{if(schedule.error)return schedule;"
                         + "const data=await " + academic + "('account',schedule," + args + ");"
                         + "return data.error?data:{...schedule,...data};})";
                 web.evaluateJavascript("window.__nynuData=null;window.__nynuIdentity=null;"
-                        + academic + "('identity',null," + args
+                        + academic + "(" + JSONObject.quote(identityKind) + ",null," + args
                         + ").then(identity=>{if(identity.error)return identity;window.__nynuIdentity=identity;return " + load + ";})"
                         + ".then(v=>window.__nynuData=v).catch(()=>window.__nynuData={error:'读取教务数据失败'});void 0",
                         v -> { if(current==generation)schedule(); });
@@ -499,11 +541,12 @@ final class AccountSync {
                     }
                     JSONObject data = state.optJSONObject("result");
                     if (data == null) {schedule();return;}
-                    if (sessionOnly ? data.optBoolean("session") : data.has(curriculum ? "curriculum" : grades ? "grades" : "courses")) finish(data,"",false);
+                    if (sessionOnly ? data.optBoolean("session") : data.has(classroomQuery != null ? "classroom" : curriculum ? "curriculum" : grades ? "grades" : "courses")) finish(data,"",false);
                     else finish(null,data.optString("error","读取教务数据失败"),"login_required".equals(data.optString("code")));
                 } catch (Exception e) { finish(null,"教务数据格式异常",false); }
             });
         } else {
+            if (retrySchoolPortal()) return;
             host.syncStage("open");
             web.evaluateJavascript(academicEntry, value -> { if(current==generation)schedule(); });
         }
@@ -1153,7 +1196,7 @@ final class AccountSync {
         if (data != null && rememberResult != null) {
             try { data.put("remembered", rememberResult); } catch (Exception ignored) {}
         }
-        if (data == null && loadedSaved && !(school ? schoolAuthenticated : readingHomework))
+        if (data == null && loadedSaved && (school ? auth && !schoolAuthenticated : !readingHomework))
             (school ? host.schoolVault() : host.learningVault()).setAuto(false);
         if (data != null && data.toString().getBytes(StandardCharsets.UTF_8).length > 200000) {
             issue = "返回的数据过大"; data = null;

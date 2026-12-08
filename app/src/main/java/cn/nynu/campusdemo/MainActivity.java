@@ -466,13 +466,18 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (screen == null || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
                 if (sync != null || clearingSession) {
-                    if ("curriculum".equals(kind)) {
+                    if ("curriculum".equals(kind) || "classroom".equals(kind)) {
                         screen.evaluateJavascript("window.accountResult(null,\"其他校园数据正在同步，请稍后检索\",false)", null);
                     }
                     return;
                 }
                 if (!"account".equals(kind) && !"chaoxing".equals(kind) && !"grades".equals(kind) && !"curriculum".equals(kind)
-                        && !"school-cookie".equals(kind) && !"learning-cookie".equals(kind)) return;
+                        && !"school-cookie".equals(kind) && !"learning-cookie".equals(kind)
+                        && !"classroom".equals(kind)) return;
+                if ("classroom".equals(kind) && (homeworkScope == null || homeworkScope.length() > 1024)) {
+                    syncComplete(null, "空教室查询条件有误", false);
+                    return;
+                }
                 try {
                     interruptedSync = "";
                     String user = account, secret = password;
