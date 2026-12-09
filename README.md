@@ -80,9 +80,11 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-当前版本为 **0.5.6**（`versionCode 50`），最低支持 Android 8.0（API 26）。正式签名 APK 为 `nynu-campus-0.5.6-50.apk`，可在 App 内更新或从 GitHub 下载。[0.5.6 发布页](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.5.6)
+当前版本为 **0.5.6 统计修订版**（`versionCode 50`），最低支持 Android 8.0（API 26）。低于 50 的旧版可在 App 内更新，已装 0.5.6 可手动下载当前 APK 覆盖安装。[0.5.6 发布页](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.5.6)
 
 0.5.6 新增空教室查询，内置 2026–2027 学年第一学期的 23 栋楼、856 个教室选项，覆盖主校区和淅川校区。本版也更新了行为轨迹和教务读取，修复了「今天」小卡片刷新时页面回到顶部的问题。
+
+统计修订版在用户主动开启使用统计后，记录空教室和空调遥控的模块打开次数。
 
 正式版沿用包名 `cn.nynu.campusdemo` 和原签名，从旧版覆盖安装可保留本机数据。
 

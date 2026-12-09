@@ -2,7 +2,7 @@
   "versionCode": 50,
   "minVersionCode": 44,
   "versionName": "0.5.6",
-  "notes": "新增空教室查询和本学期教室目录",
-  "apk": "/releases/nynu-campus-0.5.6-50.apk",
+  "notes": "新增空教室、空调遥控的使用统计",
+  "apk": "/releases/nynu-campus-0.5.6-50-r2.apk",
   "sha256": "REPLACE_WITH_64_HEX_SHA256"
 }
