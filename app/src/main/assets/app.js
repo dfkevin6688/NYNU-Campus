@@ -691,8 +691,8 @@ const dormPower = (() => {
   function recordReading(power, at) {
     const {points} = getHistory();
     const last = points[points.length - 1];
-    // 一分钟内的重复查询只更新最后一条，避免连点刷出一堆同值记录。
-    if (last && at - last.t < 60000) { last.p = power; last.t = at; }
+    // 合并短时间内的同值查询，保留余额发生变化的读数。
+    if (last && at >= last.t && at - last.t < 60000 && last.p === power) last.t = at;
     else points.push({t: at, p: power});
     saveHistory(points.slice(-2000));
   }
@@ -703,9 +703,11 @@ const dormPower = (() => {
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1], b = points[i];
       const dt = (b.t - a.t) / DAYMS;
+      if (dt <= 0) continue;
+      const change = Math.round((b.p - a.p) * 100) / 100;
+      if (change > 0) { tops.push({t: b.t, delta: change}); continue; }
       if (!(dt >= 0.25)) continue;
-      if (b.p > a.p + 0.01) { tops.push({t: b.t, delta: b.p - a.p}); continue; }
-      consumed += a.p - b.p;
+      consumed -= change;
       days += dt;
       intervals++;
     }
@@ -772,9 +774,9 @@ const dormPower = (() => {
 
     const rows = points.slice(-12).reverse().map((row, index, list) => {
       const prev = points[points.indexOf(row) - 1];
-      const delta = prev ? row.p - prev.p : null;
-      const change = delta == null ? "" :
-        delta > 0.01 ? '<span class="dorm-up">+' + delta.toFixed(2) + "</span>" :
+      const delta = prev ? Math.round((row.p - prev.p) * 100) / 100 : 0;
+      const change = delta === 0 ? "" :
+        delta > 0 ? '<span class="dorm-up">+' + delta.toFixed(2) + "</span>" :
         '<span class="dorm-down">-' + Math.abs(delta).toFixed(2) + "</span>";
       return '<li><span>' + esc(localStamp(row.t)) + "</span><b>" + row.p.toFixed(2) + " 度</b>" + change + "</li>";
     }).join("");
@@ -784,7 +786,7 @@ const dormPower = (() => {
         '<p class="foot">还没有记录。点一次刷新就会记一条。</p>');
 
     const tops = stat.tops.slice(-5).reverse();
-    const topCard = tops.length ? fold("top", "refresh", "充值记录", tops.length + " 次",
+    const topCard = tops.length ? fold("top", "refresh", "充值记录", stat.tops.length + " 次",
       '<ul class="dorm-log">' + tops.map(row =>
         "<li><span>" + esc(localStamp(row.t)) + "</span><b>+" + row.delta.toFixed(2) + " 度</b></li>").join("") +
       "</ul>") : "";
@@ -2508,6 +2510,10 @@ function render() {
     return;
   }
   clearTimeout(homeRenderTimer);
+  const homeScroll = tab === "home" && window.scrollY > 0 ? window.scrollY : 0;
+  const homeAnchor = homeScroll ? [...main.querySelectorAll(".today-sidecards > [data-card]")]
+    .find(card => card.getBoundingClientRect().bottom > 0) : null;
+  const anchorTop = homeAnchor?.getBoundingClientRect().top;
   document.querySelector('meta[name="theme-color"]').content =
     document.documentElement.dataset.theme === "light" ? "#e7edf7" : "#2b3036";
   document.body.classList.toggle("schedule-page", tab === "grid");
@@ -2531,6 +2537,12 @@ function render() {
     fragment.content.querySelector('[data-card="ac"]')?.replaceWith(mountedRemote);
     main.replaceChildren(fragment.content);
   } else main.innerHTML = content;
+  if (homeScroll) {
+    const replacement = homeAnchor && [...main.querySelectorAll(".today-sidecards > [data-card]")]
+      .find(card => card.dataset.card === homeAnchor.dataset.card);
+    const nextScroll = replacement ? window.scrollY + replacement.getBoundingClientRect().top - anchorTop : homeScroll;
+    if (Math.abs(nextScroll - window.scrollY) > 1) window.scrollTo(0, nextScroll);
+  }
   if (pills) placeOptionPills(main, pills);
   else if (tab === "home" || tab === "ac") placeOptionPills(main, new Map());
   if (tab === "library") library.queueMore();
@@ -3351,7 +3363,6 @@ function act(a) {
     gradeFilter = "current";
     expandedGradeTerm = "";
     got("grades");
-    if (validSchoolAccount(activeSchoolAccount) && !cachedGrades()) openAccount("grades");
     return;
   }
   if (a === "sync-grades") { openAccount("grades"); return; }
@@ -3589,10 +3600,6 @@ document.addEventListener("input", event => {
   try { localStorage.setItem("nynu-font-scale", String(fontScale)); } catch {}
 });
 document.addEventListener("change", event => {
-  if (event.target.matches(".classroom-form select")) {
-    classrooms.change(event.target.name, event.target.value);
-    return;
-  }
   if (event.target.matches("[data-schedule-display]")) { saveScheduleDisplay(); return; }
   if (event.target.matches("[data-learning-course]")) { updateLearningChoiceCount(); return; }
   if (event.target.id === "remember-learning" || event.target.id === "remember-school") {

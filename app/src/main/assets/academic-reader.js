@@ -1,5 +1,7 @@
 async function readAcademicData(kind, timetable, expectedAccount = "") {
-  const portal = "https://vpn.nynu.edu.cn";
+  const directClassroom = kind === "classroom" && location.hostname === "nysyjw.nynu.edu.cn" &&
+    ["http:", "https:"].includes(location.protocol);
+  const portal = directClassroom ? location.origin : "https://vpn.nynu.edu.cn";
   const clean = (value) => value.normalize("NFKC").replace(/\s+/g, "");
   const text = (node) => node?.textContent.trim() || "";
   const termPattern = /(\d{4})\s*[-–—]\s*(\d{4})\s*学年\s*第\s*([一二12])\s*学期/;
@@ -44,24 +46,26 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
   }
 
   function academicPrefix() {
+    if (directClassroom) return "/nysfjw/";
     const jw = frames(window).find(w => { try { return w.document.querySelector(".left-menu .menu-item"); } catch { return false; } });
     if (!jw) return "";
     const match = jw.location.pathname.match(/^\/http\/[0-9a-f]+\//);
     return (match ? match[0] : jw.location.pathname.replace(/frame\/.*$/, "")) + "nysfjw/";
   }
 
-  // KINGOSOFT pages are GBK; decode explicitly instead of trusting fetch().text().
-  async function academicPage(relative) {
+  // KINGOSOFT pages are GBK, even when requested directly.
+  async function academicPage(relative, payload = null) {
     const base = academicPrefix();
     if (!base) return null;
     const buffer = await new Promise(resolve => {
       const request = new XMLHttpRequest();
-      request.open("GET", base + relative);
+      request.open(payload ? "POST" : "GET", base + relative);
       request.responseType = "arraybuffer";
-      request.timeout = 4500;
+      request.timeout = payload ? 12000 : 4500;
       request.onload = () => resolve(request.status === 200 ? request.response : null);
       request.onerror = request.ontimeout = () => resolve(null);
-      request.send();
+      if (payload) request.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+      request.send(payload?.toString() ?? null);
     });
     if (!buffer) return null;
     let html;
@@ -177,22 +181,52 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     if (own.direction) await set("#sel_zyfx", own.direction);
     return queryCurriculum(page);
   }
-  async function queryCurriculum(page) {
-    const doc = page.document;
-    const before = doc.querySelector("#frmReport")?.contentDocument;
-    const button = doc.querySelector("#btnQry");
-    if (!before || !button) throw new Error("教务检索按钮不可用");
-    button.click();
-    const result = await waitFor(() => {
-      const loaded = doc.querySelector("#frmReport")?.contentDocument;
-      return loaded && loaded !== before && loaded.readyState === "complete" && loaded.querySelector("#keywords");
-    }, "检索未返回培养方案，请稍后重试", 12000);
-    return result;
+  function curriculumPayload(form, practice, account) {
+    if (!form) return null;
+    const tableId = practice ? "2509" : "2508";
+    const action = new URL(form.getAttribute("action") || "", form.ownerDocument.location.href);
+    if (!action.pathname.endsWith("/taglib/DataTable.jsp") || action.searchParams.get("tableId") !== tableId) {
+      return null;
+    }
+    const data = new FormData(form);
+    const owner = String(data.get("xh") || "");
+    if (owner && owner !== account) return null;
+    const semesterNames = {"第一学期":"%B5%DA%D2%BB%D1%A7%C6%DA", "第二学期":"%B5%DA%B6%FE%D1%A7%C6%DA"};
+    const semester = semesterNames[data.get("_xq")];
+    if (!semester || !data.get("nj") || !data.get("zydm") || data.get("initQry") !== "0") return null;
+    data.delete("_xq");
+    if ([...data].some(([, value]) => typeof value !== "string" || /[^\x20-\x7e]/.test(value))) return null;
+    return {path:"taglib/DataTable.jsp?tableId=" + tableId, body:new URLSearchParams(data) + "&_xq=" + semester};
   }
-  async function readCurriculum() {
+  async function queryCurriculum(page, snapshot = null, practice = false, account = "") {
+    const doc = page.document;
+    const report = doc.querySelector("#frmReport");
+    const button = doc.querySelector("#btnQry");
+    if (!report?.contentDocument || !button) throw new Error("教务检索按钮不可用");
+    const direct = snapshot && curriculumPayload(button.form, practice, account);
+    if (direct) {
+      const reply = await academicPage(direct.path, direct.body);
+      if (!reply) throw new Error("学校尚未返回培养方案，请稍后重试");
+      const table = reply.querySelector("#keywords");
+      if (table?.rows.length === snapshot.rows.length) {
+        try {
+          const rows = curriculumRows(table, practice);
+          if (rows.length || practice) return table;
+        } catch { /* Fall back to the school's form for a changed table. */ }
+      }
+    }
+    const before = report.contentDocument;
+    button.click();
+    return waitFor(() => {
+      const loaded = report.contentDocument;
+      return loaded && loaded !== before && loaded.readyState === "complete" &&
+        loaded.querySelector("#keywords");
+    }, "检索未返回培养方案，请稍后重试", 12000);
+  }
+  async function readCurriculum(account) {
     const current = termKey(document.body.innerText);
     const theory = await openMenu("培养方案", "/student/pyfa.llkc.html");
-    await curriculumTable(theory);
+    const theoryTable = await curriculumTable(theory);
     const field = key => theory.document.querySelector(key);
     await waitFor(() => field("#rzx:checked") && field("#sel_zy")?.value,
       "培养方案未加载本人的主修专业");
@@ -205,13 +239,13 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     };
     if (!Number.isInteger(own.year) || own.year < 2000 || own.year > 2100 || !own.department || !own.majorOption || !own.major)
       throw new Error("教务平台未确认当前年级和专业");
-    const courses = curriculumRows(await queryCurriculum(theory));
+    const courses = curriculumRows(await queryCurriculum(theory, theoryTable, false, account));
     if (!courses.length || !courses.some(row => +row.term.slice(0, 4) === own.year)) throw new Error("未读取到本人的培养方案");
     let practiceIssue = "";
     try {
       const practice = await curriculumTab("实践环节", "/student/pyfa.sjhj.html");
-      await curriculumTable(practice, true);
-      const practiceTable = await queryCurriculum(practice);
+      const previous = await curriculumTable(practice, true);
+      const practiceTable = await queryCurriculum(practice, previous, true, account);
       courses.push(...curriculumRows(practiceTable, true));
     } catch (error) { practiceIssue = error.message; }
     const seniorYear = +current.slice(0, 4) - 3;
@@ -303,10 +337,150 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     return {grades: parseReport(result, account), ...(admission ? {admissionYear: +admission[1]} : {})};
   }
 
+  function classroomTerm(query) {
+    const term = /^(20\d{2}),([01])$/.exec(query.term);
+    if (!term || !classroomCode(query.campus) ||
+        (query.building && !classroomCode(query.building)) || (query.type && !classroomCode(query.type))) {
+      throw new Error("请选择有效的学期、校区和教学楼");
+    }
+    return {xnxq:query.term, xn:term[1], xn1:"", _xq:"", xq_m:term[2]};
+  }
+
+  function classroomCode(value) {
+    return typeof value === "string" && /^[A-Za-z0-9_-]{1,24}$/.test(value);
+  }
+
+  function classroomOption(value, options, label) {
+    if (!value || classroomCode(value)) return value;
+    const match = options.find(([, name]) => clean(name) === clean(value));
+    if (!match) throw new Error("学校没有返回所选" + label + "，请重新选择");
+    return match[0];
+  }
+
+  async function searchClassroomsByTime(query) {
+    if ((query.building && !classroomCode(query.building)) || (query.type && !classroomCode(query.type))) {
+      const filters = await readClassrooms({...query, op:"filters"});
+      query = {...query, building:classroomOption(query.building, filters.buildings, "教学楼"),
+        type:classroomOption(query.type, filters.types, "教室类型")};
+    }
+    const term = classroomTerm(query);
+    if (!/^[1-7]$/.test(query.day) || !/^(?:[1-9]|1[0-2])$/.test(query.from) ||
+        !/^(?:[1-9]|1[0-2])$/.test(query.to) || Number(query.from) > Number(query.to)) {
+      throw new Error("请选择有效的星期和起止节次");
+    }
+    const from = Number(query.from);
+    const periods = Array.from({length:Number(query.to) - from + 1}, (_, i) => from + i).join(",");
+    // Same read-only query fields as the school's SB11 form. The optional
+    // capacity, parity and weekday-only filters are left unchecked.
+    const payload = new URLSearchParams({
+      ...term,
+      selXQ:query.campus, sel_lf:query.building || "", selJSLX:query.type || "",
+      txtZC:query.week, seldsz:"", selZ:query.day, selZ2:query.day,
+      hidDJ:periods, selDJ:periods, hidJS:"", hidMIN:"1", hidMAX:"100",
+      hidselZ:"1", txtXJXL:"1-2", chkBHSZWLYDJS:"on", menucode_current:"SB11",
+    });
+    const doc = await academicPage("kbbp/dykb.fzcjcckkxjsi_data.jsp", payload);
+    if (!doc) throw new Error("学校尚未返回空教室查询结果");
+    return availableClassrooms(doc);
+  }
+
+  async function searchClassroomPeriods(query) {
+    const term = classroomTerm(query);
+    if (!classroomCode(query.building) || typeof query.room !== "string" ||
+        !/^[\p{L}\p{N}_-]{1,24}$/u.test(query.room) ||
+        !/^(?:[1-9]|[12]\d|30)$/.test(query.termWeeks)) {
+      throw new Error("请重新选择教学楼与教室");
+    }
+    if (!classroomCode(query.room)) {
+      // The legacy form submits non-ASCII room codes using the school's page encoding.
+      return readClassrooms({...query, op:"room-form"});
+    }
+    const payload = new URLSearchParams({
+      ...term, xqskzs:query.termWeeks, jslx:"", selXQ:query.campus, selLF:query.building,
+      selJSI:query.room, selJSLX:"", txtZC:query.week, lyjc:"1", rad_jc:"1", menucode_current:"SB12",
+    });
+    // The legacy form includes its hidden print-button value in GBK.
+    const doc = await academicPage("kbbp/dykb.fjsickkxzcjc_data.jsp", payload + "&btnSave=%B4%F2%D3%A1");
+    if (!doc) throw new Error("学校尚未返回教室节次");
+    return classroomPeriods(doc);
+  }
+
+  async function readChangedClassroomOptions(page, fieldId, choose, options) {
+    const doc = page.document;
+    const field = doc.getElementById(fieldId);
+    if (!field) throw new Error("学校筛选项未加载");
+    const previous = JSON.stringify(options(fieldId));
+    const xhr = page.XMLHttpRequest.prototype;
+    const send = xhr.send;
+    const pending = new Set();
+    let failed = false, changed = false;
+    let lastActivity = Date.now();
+    const observer = new page.MutationObserver(records => {
+      if (doc.getElementById(fieldId) !== field ||
+          records.some(record => field.contains(record.target))) {
+        changed = true;
+        lastActivity = Date.now();
+      }
+    });
+    observer.observe(field.parentNode, {childList:true, characterData:true, subtree:true});
+    xhr.send = function (...args) {
+      pending.add(this);
+      this.addEventListener("loadend", () => {
+        pending.delete(this);
+        if (this.status < 200 || this.status >= 400) failed = true;
+        lastActivity = Date.now();
+      }, {once:true});
+      try { return send.apply(this, args); }
+      catch (error) { pending.delete(this); failed = true; throw error; }
+    };
+    try {
+      choose();
+      return await waitFor(() => {
+        if (pending.size || Date.now() - lastActivity < 450) return null;
+        if (failed) throw new Error("筛选项请求未完成");
+        const current = options(fieldId);
+        return changed || JSON.stringify(current) !== previous ? current : null;
+      }, "学校未返回更新后的筛选项", 4000);
+    } finally {
+      xhr.send = send;
+      observer.disconnect();
+      for (const request of pending) request.abort();
+    }
+  }
+
   async function readClassrooms(query) {
     if (!["time", "room"].includes(query?.mode) ||
-        !["filters", "rooms", "search"].includes(query.op)) throw new Error("空教室查询条件有误");
+        !["filters", "catalog", "catalog-campus", "search", "room-form"].includes(query.op)) throw new Error("空教室查询条件有误");
     const byRoom = query.mode === "room";
+    if (query.op === "catalog") {
+      if (!byRoom || (query.term && !/^20\d{2},[01]$/.test(query.term))) throw new Error("请选择有效的学期");
+      const initial = await readClassrooms({mode:"time", op:"filters", term:query.term});
+      const term = query.term || initial.defaultTerm;
+      if (!/^20\d{2},[01]$/.test(term) || !initial.campuses.length) throw new Error("学校未返回学期或校区选项");
+      const campuses = {};
+      for (const [campus] of initial.campuses) {
+        if (!classroomCode(campus)) continue;
+        const filters = {mode:"room", term, campus};
+        let roomCatalog, timeCatalog;
+        try { roomCatalog = await readClassrooms({...filters, op:"catalog-campus"}); }
+        catch { roomCatalog = null; }
+        try {
+          timeCatalog = initial.defaultCampus === campus ? initial :
+            await readClassrooms({...filters, mode:"time", op:"filters"});
+        }
+        catch { timeCatalog = null; }
+        campuses[campus] = {roomCatalog, timeCatalog};
+      }
+      if (!Object.values(campuses).some(entry => entry.roomCatalog || entry.timeCatalog)) {
+        throw new Error("学校本次未返回目录，请稍后重试");
+      }
+      return {catalog:{term, terms:initial.terms, campusOptions:initial.campuses, campuses}};
+    }
+    if (query.op === "search" && !/^(?:[1-9]|[12]\d|30)$/.test(query.week)) {
+      throw new Error("请选择有效周次");
+    }
+    if (query.op === "search") return byRoom ? searchClassroomPeriods(query) : searchClassroomsByTime(query);
+    if (!byRoom && query.op !== "filters") throw new Error("空教室查询条件有误");
     const stem = byRoom ? "dykb.fjsickkxzcjc" : "dykb.fzcjcckkxjsi";
     const base = academicPrefix();
     if (!base) throw new Error("教务查询入口未加载");
@@ -325,63 +499,66 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       }, "学校空教室查询页面未加载");
       const get = id => doc.getElementById(id);
       const options = id => [...(get(id)?.options || [])].filter(o => o.value && text(o))
-        .slice(0, 300).map(o => [o.value, text(o)]);
-      function select(id, value, label) {
+        .map(o => [o.value, text(o)]);
+      function select(id, value, label, dispatchUnchanged = false) {
         const control = get(id);
         if (!control || typeof value !== "string" || ![...control.options].some(o => o.value === value)) {
           throw new Error("学校系统没有所选" + label + "，请重新选择");
         }
-        if (control.value === value) return;
+        if (control.value === value && !dispatchUnchanged) return;
         control.value = value;
         control.dispatchEvent(new frame.contentWindow.Event("change", {bubbles:true}));
       }
-      if (query.term) select("xnxq", query.term, "学期");
-      if (query.campus) select("selXQ", query.campus, "校区");
       const buildingId = byRoom ? "selLF" : "sel_lf";
-      // The school's campus selector can rebuild the building options.
-      await waitFor(() => options(buildingId).length, "学校未返回该校区的教学楼");
+      const page = frame.contentWindow;
+      if (query.term && query.term !== get("xnxq").value) {
+        select("xnxq", query.term, "学期");
+        await new Promise(resolve => setTimeout(resolve, 700));
+      }
+      await waitFor(() => get(buildingId), "学校未返回教学楼筛选项");
+      const schools = query.campus && query.campus !== get("selXQ").value
+        ? await readChangedClassroomOptions(page, buildingId, () => select("selXQ", query.campus, "校区"), options)
+        : await waitFor(() => {
+          const list = options(buildingId);
+          return list.length || (query.op === "filters" && !get("selXQ").value) ? list : null;
+        }, "学校未返回该校区的教学楼", 4000);
       if (query.op === "filters") return {
-        defaultTerm:get("xnxq").value,
-        terms:options("xnxq"), campuses:options("selXQ"), buildings:options(buildingId), types:options("selJSLX")
+        defaultTerm:get("xnxq").value, defaultCampus:get("selXQ").value,
+        terms:options("xnxq"), campuses:options("selXQ"), buildings:schools, types:options("selJSLX")
       };
-      if (query.building) select(buildingId, query.building, "教学楼");
-      if (byRoom) {
-        if (!query.building) throw new Error("请先选择教学楼");
-        const rooms = await waitFor(() => {
-          const list = options("selJSI");
-          return list.length ? list : null;
-        }, "学校未返回该教学楼的教室", 6000);
-        if (query.op === "rooms") return {rooms};
-        select("selJSI", query.room, "教室");
-      }
-      if (query.op !== "search" || !/^(?:[1-9]|[12]\d|30)$/.test(query.week)) {
-        throw new Error("请选择有效周次");
-      }
-      get("txtZC").value = query.week;
-      if (!byRoom) {
-        if (!/^[1-7]$/.test(query.day) || !/^(?:[1-9]|1[0-2])$/.test(query.from) ||
-            !/^(?:[1-9]|1[0-2])$/.test(query.to) || Number(query.from) > Number(query.to)) {
-          throw new Error("请选择有效的星期和起止节次");
+      if (query.op === "room-form") {
+        if (get(buildingId).value !== query.building || !options("selJSI").length) {
+          await readChangedClassroomOptions(page, "selJSI",
+            () => select(buildingId, query.building, "教学楼", true), options);
         }
-        select("selZ", query.day, "起始星期");
-        select("selZ2", query.day, "结束星期");
-        const periods = Array.from({length:Number(query.to) - Number(query.from) + 1}, (_, i) => Number(query.from) + i);
-        get("selDJ").value = periods.join(",");
-        get("hidDJ").value = periods.join(",");
-        if (query.type) select("selJSLX", query.type, "教室类型");
-        if (get("chkBHSZWLYDJS")) get("chkBHSZWLYDJS").checked = true;
-      } else {
-        get("rad_xj")?.click();
+        select("selJSI", query.room, "教室");
+        get("txtZC").value = query.week;
         if (get("lyjc")) get("lyjc").checked = true;
+        const report = get("frmReport");
+        if (!report) throw new Error("学校空教室结果框未加载");
+        const before = report.contentDocument;
+        get("btnQry").click();
+        const result = await waitFor(() => {
+          const loaded = report.contentDocument;
+          return loaded && loaded !== before && loaded.readyState === "complete" &&
+            loaded.location.pathname.endsWith("/" + stem + "_data.jsp") && loaded;
+        }, "学校尚未返回教室节次", 16000);
+        return classroomPeriods(result);
       }
-      const report = get("frmReport");
-      if (!report) throw new Error("学校空教室结果框未加载");
-      get("btnQry").click();
-      const result = await waitFor(() => {
-        const loaded = report.contentDocument;
-        return loaded?.readyState === "complete" && loaded.location.pathname.endsWith("/" + stem + "_data.jsp") && loaded;
-      }, "学校尚未返回空教室查询结果", 16000);
-      return byRoom ? classroomPeriods(result) : availableClassrooms(result);
+      const termWeeks = get("xqskzs")?.value || "";
+      if (!/^(?:[1-9]|[12]\d|30)$/.test(termWeeks)) {
+        throw new Error("学校未返回完整的教室筛选项");
+      }
+      const buildings = [];
+      for (const [id, name] of schools) {
+        let rooms = null;
+        try {
+          rooms = get(buildingId).value === id && options("selJSI").length ? options("selJSI") :
+            await readChangedClassroomOptions(page, "selJSI", () => select(buildingId, id, "教学楼", true), options);
+        } catch { /* Keep a failed lookup distinct from a confirmed empty list. */ }
+        buildings.push({id, name, rooms});
+      }
+      return {termWeeks, terms:options("xnxq"), campuses:options("selXQ"), buildings};
     } finally {
       frame.remove();
     }
@@ -392,7 +569,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       const cells = t.rows[0]?.cells;
       return text(cells?.[0]) === "教室" && text(cells?.[1]) === "容量";
     });
-    const reportText = doc.body?.innerText || "";
+    const reportText = bodyText(doc);
     if (!tables.length && !/空闲教室一览表|无符合条件|没有.*空闲教室|无记录/.test(reportText)) {
       throw new Error("学校返回的空教室列表格式有变化");
     }
@@ -406,13 +583,15 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
         }
       }
     }
-    return {available:[...rooms.values()].slice(0, 1000), more:rooms.size > 1000};
+    const seatCount = room => /^\d+$/.test(room.capacity) ? Number(room.capacity) : -1;
+    const ranked = [...rooms.values()].sort((a, b) => seatCount(b) - seatCount(a));
+    return {available:ranked.slice(0, 1000), more:rooms.size > 1000};
   }
 
   function classroomPeriods(doc) {
     const table = [...doc.querySelectorAll("table")].find(t => text(t.rows[0]).includes("空闲节次"));
     if (!table) {
-      if (/无符合条件|无记录|未查到/.test(doc.body?.innerText || "")) return {schedule:[]};
+      if (/无符合条件|无记录|未查到|没有检索到记录/.test(bodyText(doc))) return {schedule:[]};
       throw new Error("学校返回的教室节次格式有变化");
     }
     const schedule = [];
@@ -446,7 +625,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       return identity;
     }
     if (kind === "classroom") return {...identity, classroom:await readClassrooms(timetable)};
-    if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum()};
+    if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum(account)};
     if (kind === "grades") {
       const currentTerm = termKey(document.body.innerText);
       const report = await readGrades(account);

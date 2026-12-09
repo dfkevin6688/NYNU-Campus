@@ -6,7 +6,7 @@
   const MODES = [["auto", "自动"], ["cool", "制冷"], ["heat", "制热"], ["fan", "送风"], ["dry", "除湿"]];
   const FANS = [["auto", "自动"], ["low", "低风"], ["mid", "中风"], ["high", "高风"]];
 
-  const DISPLAY_VALUES = [0, 1, 2, 3];
+  const DISPLAY_TEMPS = [[1, "设定温度"], [2, "室内温度"], [0, "不显示"]];
   let state = load();
   let confirmedState = {...state};
   let queuedState = null;
@@ -25,7 +25,7 @@
       // 校验 A 是库里的简化公式，格力实机实测不认；没手动选过的状态迁到 B。
       if (!merged.variantChosen && merged.variant === 0) merged.variant = 1;
       if (merged.displayTemp === 0 && merged.displayTempChosen !== true) merged.displayTemp = 1;
-      if (!Number.isInteger(merged.displayTemp) || !DISPLAY_VALUES.includes(merged.displayTemp)) merged.displayTemp = 1;
+      if (!DISPLAY_TEMPS.some(([id]) => id === merged.displayTemp)) merged.displayTemp = 1;
       if (merged.light === false) {
         merged.displayTemp = 0;
         merged.displayTempChosen = true;
@@ -64,7 +64,6 @@
   }
 
   const EXTRAS = ["turbo", "xfan", "econo", "sleep"];
-  const DISPLAY_TEMPS = ["不显示", "设定温度", "室内温度", "室外温度"];
   // 上下风：自动、五个固定角度、三个摆动范围（0“上次位置”不做按钮）
   const SWING_V = [
     { label:"固定风向", options:[["2", "上"], ["3", "中上"], ["4", "中"], ["5", "中下"], ["6", "下"]] },
@@ -220,8 +219,8 @@
     const settings = fan + '<div class="ac-settings">' + swingRow("v", disabled) + swingRow("h", disabled) + '</div>';
     const displayLabel = "空调屏幕显示";
     const display = '<div class="ac-display-section"><h2>' + displayLabel + '</h2>' +
-      controlGroup(displayLabel, [1, 2, 3, 0].map(value =>
-        chip(state.displayTemp === value, "ac-display-" + value, DISPLAY_TEMPS[value], "", disabled)).join(""),
+      controlGroup(displayLabel, DISPLAY_TEMPS.map(([value, label]) =>
+        chip(state.displayTemp === value, "ac-display-" + value, label, "", disabled)).join(""),
         "ac-display-grid", "display") + '</div>';
     const extras = controlGroup("附加功能", EXTRAS.map(key =>
       chip(state[key] === true, "ac-extra-" + key, extraLabel(key), "", disabled)).join(""), "ac-extra-grid");
@@ -332,8 +331,10 @@
       if (changed) after();
       return true;
     }
-    if (/^ac-display-[0-3]$/.test(name)) {
-      state.displayTemp = Number(name.slice(-1));
+    if (name.startsWith("ac-display-")) {
+      const option = DISPLAY_TEMPS.find(([value]) => name === "ac-display-" + value);
+      if (!option) return false;
+      state.displayTemp = option[0];
       state.displayTempChosen = true;
       after();
       return true;

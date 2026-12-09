@@ -127,7 +127,8 @@ final class AccountSync {
         this.account = account;
         this.password = password;
         this.manualSaved = kind.equals("chaoxing") && manualSaved;
-        this.canUseSaved = !power && password.isEmpty() && (school
+        this.canUseSaved = !power && password.isEmpty() &&
+                (classroomQuery == null || !"catalog".equals(classroomQuery.optString("op"))) && (school
                 ? !requestedAccount.isEmpty() && (host.schoolVault().status() & 2) != 0
                 : this.manualSaved || (host.learningVault().status() & 2) != 0);
         if ((kind.equals("chaoxing") || kind.equals("account")) && !manualSaved && !account.isEmpty() && !password.isEmpty()) {
