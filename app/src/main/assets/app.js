@@ -2441,13 +2441,17 @@ function showLaunchSettings() {
 }
 const themes = {system:"跟随系统", light:"浅色", dark:"深色"};
 function showAboutApp() {
-  openSheet("关于南师一览", '<div class="about-app"><p class="about-version">版本 ' + esc(versionLabel()) +
-    '</p><p>为南阳师范学院同学做的个人校园工具，集中查看课表、考试、成绩和学习通作业。' +
-    '本应用不是学校或学习通官方应用，教务与作业信息以官方平台为准。</p>' +
+  const version = versionLabel();
+  const changes = version === "0.5.6.1" ? '<h3>本次更新</h3><ul>' +
+    "<li>长按「今天」页卡片后，可以直接上下拖动调整顺序。</li>" +
+    "<li>未设置宿舍时，登录进度只显示课表、考试安排和教务成绩。</li></ul>" : "";
+  openSheet("关于南师一览", '<div class="about-app"><p class="about-version">版本 ' + esc(version) +
+    '</p><p>为南阳师范学院同学做的个人校园工具，可以查课表、成绩和空教室，也能浏览校园猫档案。' +
+    '教务与作业信息以学校和学习通的官方平台为准。</p>' + changes +
     '<h3>安全与隐私</h3><ul>' +
     '<li><strong>密码保存在本机。</strong> 只有你开启记住密码，才会在密码登录成功后加密保存。密钥由 Android Keystore 管理，密码不进入系统备份，关闭保存可清除已记住的密码。</li>' +
     '<li><strong>按需同步。</strong> 登录和同步通过 HTTPS 连接学校或学习通。密码、登录凭证、课表、成绩和作业内容不会上传到使用统计服务。</li>' +
-    '<li><strong>使用统计由你选择。</strong> 未同意前不会开启。启用后只统计随机安装编号、版本和功能使用次数等，不用学号统计人数。可在「我的」中随时关闭。</li>' +
+    '<li><strong>使用统计由你选择。</strong> 主动开启后才会统计安装标识、App 版本和功能使用次数。可在「我的」中随时关闭。</li>' +
     '</ul></div>' +
     profileRow("open-project-repository", "book", "blue", "GitHub 开源仓库", "查看源码、更新和反馈问题"));
 }
@@ -2704,7 +2708,8 @@ function schoolLoginPage() {
     '<p class="cat-browse-hint">不登录也可以浏览校园猫档案</p>' +
     (nativeApp && (saved & 1) ? '<button type="button" class="tinybtn" data-act="school-page-saved"' +
       (disabled ? " disabled" : "") + '>使用已保存的密码</button>' : "") + summary +
-    '<p class="foot">登录后刷新课表、考试安排和教务成绩；已设置宿舍时也更新电量。</p></section>';
+    '<p class="foot">登录后刷新课表、考试安排和教务成绩。' +
+    (dormPower.hasRoom() ? "已设置宿舍时也更新电量。" : "") + "</p></section>";
 }
 
 function schoolSyncPage(f) {
@@ -2714,16 +2719,15 @@ function schoolSyncPage(f) {
     {label: "学校课表", active: /课表|考试/.test(stage)},
     {label: "考试安排", active: /课表|考试/.test(stage)},
     {label: "教务成绩", active: /成绩/.test(stage)},
-    {label: "宿舍电量", active: /电量/.test(stage),
-      waiting: dormPower.hasRoom() ? "" : "登录后在首页设置"},
   ];
+  if (dormPower.hasRoom()) steps.push({label: "宿舍电量", active: /电量/.test(stage)});
   let finished = 0;
   let active = 0;
   const rows = steps.map(step => {
     const entry = f.batchResult.find(([label]) => label === step.label);
     if (entry) finished++;
     if (!entry && step.active) active++;
-    const state = entry ? entry[1] : step.waiting || (step.active ? "同步中…" : "等待");
+    const state = entry ? entry[1] : step.active ? "同步中…" : "等待";
     const cls = entry ? (/已刷新|已同步/.test(entry[1]) ? "done" : "warn") : step.active ? "active" : "pending";
     return '<li class="' + cls + '"><span class="school-sync-name"><span class="school-sync-dot">' +
       (cls === "done" ? "✓" : "") + '</span><span>' + esc(step.label) + '</span></span><strong>' +
@@ -3868,6 +3872,7 @@ queueMicrotask(refreshVisibleData);
   function cancelPending() {
     clearTimeout(timer);
     timer = 0;
+    if (pending?.pointerType === "touch") document.removeEventListener("touchmove", moveTouch);
     pending = null;
   }
 
@@ -3896,15 +3901,12 @@ queueMicrotask(refreshVisibleData);
     card.classList.add("dragging");
     list.classList.add("card-dragging");
     document.body.classList.add("card-dragging");
-    document.addEventListener("touchmove", blockCardDragScroll, {passive:false});
     if (navigator.vibrate) navigator.vibrate(10);
   }
 
   function finishDrag(event) {
-    clearTimeout(timer);
-    timer = 0;
+    cancelPending();
     if (drag) {
-      document.removeEventListener("touchmove", blockCardDragScroll);
       const active = drag;
       const slot = active.placeholder.getBoundingClientRect();
       const dx = slot.left - active.originLeft;
@@ -3913,7 +3915,6 @@ queueMicrotask(refreshVisibleData);
       active.card.style.transition = "transform 180ms cubic-bezier(.2,.7,.3,1)";
       active.card.style.transform = "translate3d(" + dx + "px," + dy + "px,0) scale(1)";
       drag = null;
-      pending = null;
       setTimeout(() => {
         document.body.classList.remove("card-dragging");
         if (!active.card.isConnected || !active.placeholder.isConnected) return;
@@ -3925,36 +3926,33 @@ queueMicrotask(refreshVisibleData);
         saveHomeCardOrder(active.list);
       }, 190);
       if (event?.cancelable) event.preventDefault();
-      return;
     }
-    pending = null;
   }
 
-  document.addEventListener("pointerdown", event => {
-    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
-    const card = event.target.closest?.(".today-sidecards > [data-card]");
-    if (!card || event.target.closest("input, select, textarea")) return;
+  function armDrag(target, clientX, clientY, pointerId, pointerType) {
+    const card = target.closest?.(".today-sidecards > [data-card]");
+    if (drag || !card || target.closest("input, select, textarea")) return;
     cancelPending();
-    startX = event.clientX; startY = event.clientY;
+    startX = clientX; startY = clientY;
     startScrollY = window.scrollY;
-    pending = {card, list: card.parentElement, pointerId: event.pointerId,
-      pointerType: event.pointerType || "mouse"};
+    pending = {card, list: card.parentElement, pointerId, pointerType};
+    if (pointerType === "touch") {
+      // Register before movement so WebView lets the first vertical move prevent scrolling.
+      document.addEventListener("touchmove", moveTouch, {passive:false});
+    }
     timer = setTimeout(() => {
       timer = 0;
-      if (!pending) return;
       beginDrag();
     }, LONG_PRESS);
-  }, {passive: true});
+  }
 
-  document.addEventListener("pointermove", event => {
-    if (!pending) return;
+  function moveDrag(clientX, clientY) {
     if (!drag) {
-      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 8) cancelPending();
+      if (Math.hypot(clientX - startX, clientY - startY) > 8) cancelPending();
       return;
     }
-    if (event.pointerId !== drag.pointerId) return;
-    const dx = event.clientX - startX;
-    const dy = event.clientY - startY;
+    const dx = clientX - startX;
+    const dy = clientY - startY;
     drag.transform = "translate3d(" + dx + "px," + dy + "px,0) scale(1.02)";
     drag.card.style.transform = drag.transform;
     const dragged = drag.card.getBoundingClientRect();
@@ -3970,8 +3968,8 @@ queueMicrotask(refreshVisibleData);
       const overlap = overlapW * overlapH;
       const area = Math.min(dragged.width * dragged.height, rect.width * rect.height);
       const centerInside = cx >= rect.left && cx <= rect.right && cy >= rect.top && cy <= rect.bottom;
-      const pointerInside = event.clientX >= rect.left && event.clientX <= rect.right &&
-        event.clientY >= rect.top && event.clientY <= rect.bottom;
+      const pointerInside = clientX >= rect.left && clientX <= rect.right &&
+        clientY >= rect.top && clientY <= rect.bottom;
       if (mouse) {
         if (!pointerInside && overlap <= 0) continue;
       } else if (!centerInside && overlap < area * 0.55) continue;
@@ -3983,8 +3981,8 @@ queueMicrotask(refreshVisibleData);
     if (!target) {
       target = cards.find(card => {
         const rect = card.getBoundingClientRect();
-        return event.clientX >= rect.left && event.clientX <= rect.right &&
-          event.clientY >= rect.top && event.clientY <= rect.bottom;
+        return clientX >= rect.left && clientX <= rect.right &&
+          clientY >= rect.top && clientY <= rect.bottom;
       });
     }
     if (!target) return;
@@ -4001,13 +3999,46 @@ queueMicrotask(refreshVisibleData);
     if ((!after && drag.placeholder.nextSibling === target) ||
         (after && target.nextSibling === drag.placeholder)) return;
     drag.list.insertBefore(drag.placeholder, after ? target.nextSibling : target);
-  }, {passive:true});
-
-  document.addEventListener("pointerup", finishDrag);
-  document.addEventListener("pointercancel", finishDrag);
-  function blockCardDragScroll(event) {
-    if (event.cancelable) event.preventDefault();
   }
+
+  function activeTouch(event) {
+    if (pending?.pointerType !== "touch") return;
+    return Array.from(event.changedTouches).find(touch => touch.identifier === pending.pointerId);
+  }
+  function moveTouch(event) {
+    const touch = activeTouch(event);
+    if (!touch) return;
+    if (drag && event.cancelable) event.preventDefault();
+    moveDrag(touch.clientX, touch.clientY);
+  }
+  function finishTouch(event) {
+    if (activeTouch(event)) finishDrag(event);
+  }
+  document.addEventListener("touchstart", event => {
+    if (event.touches.length !== 1) {
+      if (pending?.pointerType === "touch") finishDrag();
+      return;
+    }
+    const touch = event.changedTouches[0];
+    armDrag(event.target, touch.clientX, touch.clientY, touch.identifier, "touch");
+  }, {passive:true});
+  document.addEventListener("touchend", finishTouch, {passive:false});
+  document.addEventListener("touchcancel", finishTouch);
+
+  const activePointer = event => event.pointerType !== "touch" && pending?.pointerType !== "touch" &&
+    pending?.pointerId === event.pointerId;
+  document.addEventListener("pointerdown", event => {
+    if (!event.isPrimary || event.pointerType === "touch" || event.button !== 0) return;
+    armDrag(event.target, event.clientX, event.clientY, event.pointerId, event.pointerType || "mouse");
+  }, {passive:true});
+  document.addEventListener("pointermove", event => {
+    if (activePointer(event)) moveDrag(event.clientX, event.clientY);
+  }, {passive:true});
+  function finishPointer(event) {
+    if (activePointer(event)) finishDrag(event);
+  }
+  document.addEventListener("pointerup", finishPointer);
+  document.addEventListener("pointercancel", finishPointer);
   document.addEventListener("scroll", () => {
     if (pending && !drag && Math.abs(window.scrollY - startScrollY) > 6) cancelPending();
   }, {capture:true, passive:true});
