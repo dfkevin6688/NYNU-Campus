@@ -31,7 +31,8 @@ MEDIA_BASE = ("%s://%s%s" % (_PUBLIC_ORIGIN.scheme, _PUBLIC_ORIGIN.netloc, MEDIA
               if _PUBLIC_ORIGIN.scheme and _PUBLIC_ORIGIN.netloc else MEDIA_PREFIX)
 DEFAULT_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
 BEIJING = timezone(timedelta(hours=8))
-MODULES = frozenset({"home", "grid", "tasks", "profile", "grades", "exams", "power", "library", "water", "ujing", "trajectory", "curriculum", "cats", "sportsGrades"})
+MODULES = frozenset({"home", "grid", "tasks", "profile", "grades", "exams", "power", "library",
+                     "water", "ujing", "trajectory", "curriculum", "classroom", "ac", "cats", "sportsGrades"})
 ENDPOINTS = frozenset({"account", "grades", "chaoxing", "school-cookie", "learning-cookie"})
 COUNTS = {"open": {"app"}, "module": MODULES, "login_ok": ENDPOINTS,
           "login_fail": ENDPOINTS, "sync_ok": ENDPOINTS, "sync_fail": ENDPOINTS}
@@ -467,11 +468,13 @@ details summary{cursor:pointer;color:var(--brand);font-weight:700;padding:8px 0}
 MODULE_LABELS = {"home": "今天", "grid": "课表", "tasks": "待办",
                  "profile": "我的", "grades": "成绩", "exams": "考试", "power": "宿舍电量",
                  "library": "图书馆", "water": "喝水", "ujing": "洗衣",
-                 "trajectory": "行为轨迹", "curriculum": "培养规划"}
+                 "trajectory": "行为轨迹", "curriculum": "培养规划",
+                 "classroom": "空教室", "ac": "空调遥控"}
 # Group by the primary entry shown in the Android UI, not by a session's navigation path.
 MODULE_TREE = (
     ("home", (("power", ()), ("water", ()), ("ujing", ()), ("library", ()),
-              ("grades", ()), ("trajectory", ()), ("curriculum", ()))),
+              ("grades", ()), ("trajectory", ()), ("curriculum", ()),
+              ("classroom", ()), ("ac", ()))),
     ("grid", (("exams", ()),)),
     ("tasks", ()), ("cats", ()), ("profile", ()),
 )

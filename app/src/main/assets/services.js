@@ -51,7 +51,7 @@ function storeStats() {
   try { localStorage.setItem(queueKey, JSON.stringify(statsQueue)); } catch {}
 }
 const telemetryKinds = {
-  open:["app"], module:["home","grid","tasks","profile","grades","exams","power","library","water","ujing","trajectory","curriculum","cats"],
+  open:["app"], module:["home","grid","tasks","profile","grades","exams","power","library","water","ujing","trajectory","curriculum","classroom","ac","cats"],
   login_ok:["account","grades","chaoxing","school-cookie","learning-cookie"],
   login_fail:["account","grades","chaoxing","school-cookie","learning-cookie"],
   sync_ok:["account","grades","chaoxing","school-cookie","learning-cookie"],
