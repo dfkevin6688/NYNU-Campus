@@ -203,38 +203,34 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 把签名 APK 放到：
 
 ```text
-/var/www/nynu-campus-beta/nynu-campus-0.5.4-48.apk
+/var/www/nynu-campus-beta/nynu-campus-0.5.6-50.apk
 ```
 
-将 APK 上传完成后再切换 `/var/lib/nynu-campus/update.json`。下例摘要仅对应官方 0.5.4 发行包，自建包请填写实际 SHA-256。
+先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。以下 SHA-256 对应项目的 0.5.6 发行包，自建包请填写实际摘要。
 
 ```json
 {
-  "versionCode": 48,
+  "versionCode": 50,
   "minVersionCode": 44,
-  "versionName": "0.5.4",
-  "notes": "改进喝水和洗衣的二维码识别",
-  "apk": "/releases/nynu-campus-0.5.4-48.apk",
-  "sha256": "4d11f8d418755495baf0005dd3b7add3ea5f9aefba13ab7d92e15e4b16396c22"
+  "versionName": "0.5.6",
+  "notes": "新增空教室查询和本学期教室目录，选好条件再联网查询。新增行为轨迹，优化教务数据读取。修复今日卡片刷新跳回顶部和电费充值漏记。",
+  "apk": "/releases/nynu-campus-0.5.6-50.apk",
+  "sha256": "29791a7b736b54fa808019bf4d7121447a3e033f0a976fca3628a7b8bf5f1302"
 }
 ```
 
-然后：
-
-```bash
-sudo chmod 644 /var/www/nynu-campus-beta/nynu-campus-0.5.4-48.apk \
-  /var/lib/nynu-campus/update.json
-sudo systemctl restart nynu-campus
-```
+确保 Nginx 能读取 APK，Gunicorn 能读取清单（默认可用 `0644`）。`/v1/update` 每次请求读取当前清单，仅替换 APK 与清单时无需重启服务。0.5.6 的最低版本仍为 44，`minVersionCode` 独立于当前发布版本配置。
 
 验证：
 
 ```bash
-curl https://cat.example.com/nynu/v1/update
-curl -I https://cat.example.com/nynu/releases/nynu-campus-0.5.4-48.apk
+curl -fsS https://cat.example.com/nynu/v1/update
+curl -fsSLo /tmp/nynu-campus-0.5.6-50.apk \
+  https://cat.example.com/nynu/releases/nynu-campus-0.5.6-50.apk
+sha256sum /tmp/nynu-campus-0.5.6-50.apk
 ```
 
-App 请求 `/v1/update` 时会自动拼上 `/nynu`，所以清单里写 `/releases/...` 即可。
+客户端在配置的服务地址后拼接 `/v1/update` 或清单中的 APK 路径。服务地址若以 `/nynu` 结尾，清单的 `apk` 字段仍写 `/releases/...`。
 
 ## 预热图片缓存
 
