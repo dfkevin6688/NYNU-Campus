@@ -64,7 +64,7 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 界面截图
 
-以下为当前界面截图，部分数据为演示数据，用来说明主要导航。
+以下为 0.5.6 统计修订版的界面截图。课程、待办和猫咪档案均为演示数据。
 
 <p>
   <img src="docs/images/today-demo.png" alt="今天：课程、待办和校园服务" width="235">
