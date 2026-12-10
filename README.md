@@ -128,6 +128,6 @@ Linux / macOS：
 
 ## 致谢与许可
 
-部分界面布局和交互设计参考 教务助手(https://github.com/znjhahaha/zhengfang-apk)。图标是 AI 辅助制作的「月季书页」原创设计，背景纹理由程序生成。
+部分界面布局和交互设计参考 教务助手( https://github.com/znjhahaha/zhengfang-apk )。图标是 AI 辅助制作的「月季书页」原创设计，背景纹理由程序生成。
 
 本项目采用 [GNU GPL v3.0](LICENSE)。
