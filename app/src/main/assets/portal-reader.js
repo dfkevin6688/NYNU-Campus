@@ -1,10 +1,11 @@
 (async function readAcademicTimetable() {
-  const vpn = "https://vpn.nynu.edu.cn";
+  const origin = ["http://nysyjw.nynu.edu.cn", "https://nysyjw.nynu.edu.cn"].includes(location.origin)
+    ? location.origin : "https://vpn.nynu.edu.cn";
   function fail(code, message) {
     throw Object.assign(new Error(message), { code });
   }
   function academicFrame(win) {
-    if (win.location.origin !== vpn) return null;
+    if (win.location.origin !== origin) return null;
     if (win.location.pathname.endsWith("/nysfjw/frame/home/homepage.jsp"))
       return win;
     for (const el of win.document.querySelectorAll("iframe,frame")) {
@@ -45,7 +46,7 @@
     };
   }
   try {
-    if (location.origin !== vpn) fail("login_required", "请先登录南阳师范 VPN");
+    if (location.origin !== origin) fail("login_required", "请先登录南阳师范 VPN");
     let frame, termSelect, activated;
     for (let i = 0; i < 100; i++) {
       frame = academicFrame(window);
@@ -59,7 +60,7 @@
       await new Promise((r) => setTimeout(r, 250));
     }
     if (!termSelect)
-      fail("academic_required", "请从 VPN 打开「教务管理系统」，等待首页加载");
+      fail("academic_required", "请从学校官方入口打开教务管理系统");
     const term = termSelect.selectedOptions[0];
     const parts = term?.value.match(/^(\d{4})-([01])$/);
     if (!parts) fail("term_unavailable", "教务平台尚未公布学期");

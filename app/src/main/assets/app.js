@@ -575,7 +575,7 @@ function todayCoursesCard(plan, w) {
 }
 
 // Native contract confirmed by project owner; this checkout still has no native implementation.
-// powerQuery(requestId, mode, paramsJson) returns no value; powerResult(requestId,data,error) is async.
+// powerQuery(requestId, mode, paramsJson, schoolAccount) returns no value; powerResult(requestId,data,error) is async.
 // areas: {areas:[{id,name}], buildings:[{areaId,buildId,compCode,title}]} in one call.
 // rooms({areaId,buildId,compCode}): {rooms:[{roomId,title,power}]}; do not store list or its power values.
 // read({areaId,buildId,compCode,roomId}): {power,roomName,at}; power is decimal text in 度, at is Unix ms.
@@ -600,7 +600,7 @@ const dormPower = (() => {
     return part("month") + "-" + part("day") + " " + part("hour") + ":" + part("minute");
   };
   const powerSupported = () => nativeApp && typeof window.CampusAccount?.powerQuery === "function";
-  const schoolLinked = () => validSchoolAccount(activeSchoolAccount) && !loginRequired.has("school");
+  const schoolLinked = () => validSchoolAccount(activeSchoolAccount);
   const otherBusy = () => !!connection || loggingOut;
   const settlementText = "官方每日 22:40–次日 02:30 结算，期间电费暂时无法查询。";
   const settlementUnavailable = "22:40–02:30 不可用";
@@ -648,7 +648,7 @@ const dormPower = (() => {
         if (current?.id === id) window.powerResult(id, null, {code:"upstream"});
       }, 95000);
       current = {id, timer, resolve, reject};
-      try { window.CampusAccount.powerQuery(id, mode, JSON.stringify(params)); }
+      try { window.CampusAccount.powerQuery(id, mode, JSON.stringify(params), activeSchoolAccount || ""); }
       catch { window.powerResult(id, null, {code:"upstream"}); }
     });
   }
@@ -802,20 +802,21 @@ const dormPower = (() => {
   function card() {
     if (!nativeApp) return "";
     const room = getRoom(), last = room && getReading();
-    let main = "—", detail, label = "", action = "", disabled = false;
+    const main = last?.power || "—";
+    let detail, label = "", action = "", disabled = false;
     if (!powerSupported()) detail = "此功能需要更新应用";
     else if (reading) { detail = "正在查询…"; label = "查询中"; action = "power-read"; disabled = true; }
     else if (otherBusy() || current || code === "busy") { detail = "正在同步其他数据，请稍后"; label = "刷新"; action = "power-read"; disabled = true; }
-    else if (!schoolLinked() || code === "login_required") { detail = "需要先登录学校账号"; label = "去登录"; action = "power-login"; }
-    else if (code) {
-      if (last) main = last.power;
+    else if (!schoolLinked() || code === "login_required") {
+      detail = schoolLinked() ? "电费会话需要重新认证" : "需要先登录学校账号";
+      label = "去登录"; action = "power-login";
+    } else if (code) {
       detail = last ? (issueText || "刷新失败") + "，保留上次电量" :
         issueText || (code === "room_missing" ? "找不到该房间，请重新选择" : "查询失败，请重试");
       label = "重试"; action = room ? "power-read" : "power-pick";
     } else if (!room) {
       detail = "还没设置宿舍"; label = "选择宿舍"; action = "power-pick";
     } else {
-      if (last) main = last.power;
       detail = last ? "" : "尚未查询";
       label = "刷新"; action = "power-read";
     }
@@ -834,7 +835,7 @@ const dormPower = (() => {
     const footer = '<div class="today-mini-footer">' + btn("查看全部 " + icon("arrow"), "power-detail") + "</div>";
     return '<section class="card dorm-power today-square-card" data-card="power" aria-label="宿舍电量">' + heading + open + footer + "</section>";
   }
-  async function refresh(autoRetry = false) {
+  async function refresh() {
     const room = getRoom();
     if (!room || reading || otherBusy() || current || !powerSupported() || !schoolLinked()) return;
     if (settling()) {
@@ -859,11 +860,6 @@ const dormPower = (() => {
       return true;
     } catch (issue) {
       if (generation === before) {
-        if (!autoRetry && /自动登录未完成/.test(issueText || "")) {
-          notice("正在完成学校自动登录，马上重试…", 2200);
-          setTimeout(() => { if (generation === before) void refresh(true); }, 900);
-          return;
-        }
         setCode(issue.code || "upstream");
       }
     } finally {
@@ -981,7 +977,7 @@ const dormPower = (() => {
       };
       const timer = setTimeout(() => finish(null, "upstream"), 95000);
       window.powerResult = (rid, data, problem) => { if (rid === id) finish(data, problem); };
-      try { window.CampusAccount.powerQuery(id, mode, JSON.stringify(params)); }
+      try { window.CampusAccount.powerQuery(id, mode, JSON.stringify(params), activeSchoolAccount || ""); }
       catch { finish(null, "upstream"); }
     });
   }
@@ -1062,9 +1058,7 @@ const dormPower = (() => {
     if (action === "power-read") { void refresh(); return; }
     if (action === "power-login") {
       if (otherBusy()) return;
-      got("profile");
-      if (code === "login_required") loginRequired.add("school");
-      void openAccount("account");
+      openSchoolLogin("", activeSchoolAccount || "");
       return;
     }
     const state = wizard;
@@ -1889,7 +1883,7 @@ const trajectory = (() => {
   }
   window.trajectoryResult = (id, raw, error) => {
     if (pending?.id !== id) return;
-    const {account, timer, autoRetry} = pending;
+    const {account, timer} = pending;
     pending = null;
     clearTimeout(timer);
     if (account !== activeSchoolAccount) return;
@@ -1912,12 +1906,6 @@ const trajectory = (() => {
         localStorage.setItem(cacheKey(account), JSON.stringify({at:savedAt, rows}));
         localStorage.removeItem(oldCacheKey(account));
       } catch { issue = "已读取，暂时无法保存到本机"; }
-    } else if (!autoRetry && /统一认证未完成/.test(error || "")) {
-      issue = "";
-      notice("正在完成学校认证，马上重试…", 2200);
-      setTimeout(() => {
-        if (account === activeSchoolAccount && (tab === "home" || tab === "trajectory")) open(true);
-      }, 900);
     } else issue = error || "暂时未能读取轨迹，请重试";
     if (tab === "home" || tab === "trajectory") render();
   };
@@ -1966,7 +1954,7 @@ const trajectory = (() => {
     return btn("‹ 返回今天", "go-home", "tinybtn academic-back") +
       title("行为轨迹", "学校门户记录", controls) + sync + list;
   }
-  function open(autoRetry = false) {
+  function open() {
     if (!supported() || pending) return;
     const account = activeSchoolAccount;
     if (!validSchoolAccount(account)) { openSchoolLogin(); return; }
@@ -1976,7 +1964,7 @@ const trajectory = (() => {
       window.CampusAccount?.cancelTrajectorySync?.(id);
       window.trajectoryResult(id, null, "读取轨迹超时，请重试");
     }, 48000);
-    pending = {id, account, timer, autoRetry};
+    pending = {id, account, timer};
     issue = "";
     render();
     try { window.CampusAccount.syncTrajectory(id, account); }
@@ -2442,7 +2430,11 @@ function showLaunchSettings() {
 const themes = {system:"跟随系统", light:"浅色", dark:"深色"};
 function showAboutApp() {
   const version = versionLabel();
-  const changes = version === "0.5.6.1" ? '<h3>本次更新</h3><ul>' +
+  const changes = version === "0.5.8" ? '<h3>本次更新</h3><ul>' +
+    "<li>改善校园登录状态保持，电费刷新失败时保留上次读数。</li>" +
+    "<li>可在登录设置中补存校园密码，改善电费和行为轨迹续登。</li>" +
+    "<li>改善校园网教务访问和学习通登录与课程列表读取。</li></ul>" :
+    version === "0.5.6.1" ? '<h3>本次更新</h3><ul>' +
     "<li>长按「今天」页卡片后，可以直接上下拖动调整顺序。</li>" +
     "<li>未设置宿舍时，登录进度只显示课表、考试安排和教务成绩。</li></ul>" : "";
   openSheet("关于南师一览", '<div class="about-app"><p class="about-version">版本 ' + esc(version) +
@@ -2450,7 +2442,7 @@ function showAboutApp() {
     '教务与作业信息以学校和学习通的官方平台为准。</p>' + changes +
     '<h3>安全与隐私</h3><ul>' +
     '<li><strong>密码保存在本机。</strong> 只有你开启记住密码，才会在密码登录成功后加密保存。密钥由 Android Keystore 管理，密码不进入系统备份，关闭保存可清除已记住的密码。</li>' +
-    '<li><strong>按需同步。</strong> 登录和同步通过 HTTPS 连接学校或学习通。密码、登录凭证、课表、成绩和作业内容不会上传到使用统计服务。</li>' +
+    '<li><strong>按需同步。</strong> 密码只提交到官方 HTTPS 认证页面。校内教务直连使用学校提供的 HTTP 入口。课表、成绩和作业内容不会上传到使用统计服务。</li>' +
     '<li><strong>使用统计由你选择。</strong> 主动开启后才会统计安装标识、App 版本和功能使用次数。可在「我的」中随时关闭。</li>' +
     '</ul></div>' +
     profileRow("open-project-repository", "book", "blue", "GitHub 开源仓库", "查看源码、更新和反馈问题"));
@@ -2704,6 +2696,7 @@ function schoolLoginPage() {
     (nativeApp ? '<label class="setting-row profile-row profile-toggle remember-learning"><span>记住密码（加密保存在本机）</span>' +
       '<input name="rememberLearning" type="checkbox" role="switch"' + (saved & 5 ? " checked" : "") + '></label>' : "") +
     '<button type="submit" class="account-submit"' + (disabled ? " disabled" : "") + '>登录并刷新校园数据</button></form>' +
+    (validSchoolAccount(activeSchoolAccount) ? btn("返回今天", "go-home", "tinybtn") : "") +
     '<button type="button" class="cat-browse-login" data-act="cat-browse">只看咪咪</button>' +
     '<p class="cat-browse-hint">不登录也可以浏览校园猫档案</p>' +
     (nativeApp && (saved & 1) ? '<button type="button" class="tinybtn" data-act="school-page-saved"' +
@@ -2834,7 +2827,8 @@ function showLoginSettings() {
     passwordSetting("learning", "保存学习通密码", status, enabled) +
     resume(status, "恢复学习通续登", "resume-learning-login") +
     passwordSetting("school", "保存学校统一认证密码", school, enabled) +
-    resume(school, "恢复学校续登", "resume-school-login") : "";
+    resume(school, "恢复学校续登", "resume-school-login") +
+    (enabled && validSchoolAccount(activeSchoolAccount) ? btn("重新输入校园密码", "school-password-reenter") : "") : "";
   openSheet("登录设置", vaultOptions + '<h3>登录会话（Cookie）</h3>' +
     profileRow("school-cookie", "grid", "blue", "更新学校 Cookie", "检查学校统一认证会话", !enabled) +
     profileRow("learning-cookie", "book", "teal", "更新学习通 Cookie", "检查学习通会话", !enabled) +
@@ -2992,6 +2986,7 @@ window.accountProgress = identity => {
   } else if (validSchoolAccount(identity?.schoolAccount)) {
     setSchoolAccount(identity.schoolAccount, identity.schoolName);
   }
+  loginRequired.delete(learningKind(connection) ? "learning" : "school");
   accountAuthenticated = true;
   if (accountSubmitted) trackUsage("login_ok", connection);
   accountStatus = (accountSubmitted ? "登录成功" : "已连接" + providers[connection].label) +
@@ -3082,9 +3077,8 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
       ? "部分完成，未查课程的旧待办已保留" + (data.partialIssue ? " · " + String(data.partialIssue).slice(0,160) : "")
       : "");
     if (catalog && tab === "profile" && !$("dialog").open) showLearningCourses();
-    if (data?.remembered === false && tab === "profile") {
-      const status = kind === "account" ? schoolCredentialStatus() : learningCredentialStatus();
-      notice(status & 4 ? "已开启保存。本次没存成功，可在下次输密码登录后查看状态。" : "无法开启密码保存，请重试");
+    if (data?.remembered === false) {
+      notice("本次没有保存密码，请在「登录设置」检查。", 5500);
     }
     if (typeof data?.remembered === "boolean" && tab === "profile" && !$("dialog").open &&
         !(catalog && kind === "chaoxing")) showLoginSettings();
@@ -3100,7 +3094,7 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
     if (credentials && !accountAuthenticated) trackUsage("login_fail", kind);
     finishSync(message, needsLogin);
     if (!quiet && !syncProgressProfileOnly(kind)) $("toast").classList.remove("show");
-    if (needsLogin) loginRequired.add(service);
+    if (needsLogin && !accountAuthenticated) loginRequired.add(service);
     const issue = accountAuthenticated && !err.auth ? "已登录，" + message : message;
     if (!quiet && needsLogin && kind === "account" && tab === "profile") manualSyncExpanded = true;
     if (!quiet && needsLogin && kind === "chaoxing") {
@@ -3314,6 +3308,10 @@ function act(a) {
     return;
   }
   if (a === "login-settings" && tab === "profile") { showLoginSettings(); return; }
+  if (a === "school-password-reenter" && tab === "profile") {
+    openSchoolLogin("", activeSchoolAccount || "");
+    return;
+  }
   if ((a === "resume-learning-login" || a === "resume-school-login") && tab === "profile" && !connection) {
     const provider = a === "resume-learning-login" ? "learning" : "school";
     if (window.CampusAccount?.resumeSavedLogin?.(provider)) loginRequired.delete(provider);
@@ -3610,8 +3608,12 @@ document.addEventListener("change", event => {
     if (!nativeApp || connection || tab !== "profile") { showLoginSettings(); return; }
     const school = event.target.id === "remember-school";
     if (event.target.checked) {
-      if (!window.CampusAccount?.enableCredentialRemember?.(school ? "school" : "learning"))
+      if (!window.CampusAccount?.enableCredentialRemember?.(school ? "school" : "learning")) {
         notice("无法开启密码保存，请重试");
+      } else if (school && !(schoolCredentialStatus() & 1)) {
+        openSchoolLogin("请再输入一次校园密码，登录成功后会加密保存。", activeSchoolAccount || "");
+        return;
+      }
     } else {
       const forgotten = school ? window.CampusAccount?.forgetSchoolCredentials?.() :
         window.CampusAccount?.forgetLearningCredentials?.();

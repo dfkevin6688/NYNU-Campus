@@ -6,6 +6,7 @@ import android.os.Looper;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.view.View;
@@ -31,6 +32,7 @@ final class TrajectorySync {
     private final BiConsumer<String, String> completion;
     private final Handler callbacks = new Handler(Looper.getMainLooper());
     private int loginGeneration = -1;
+    private boolean loginSubmitted, submitting;
     private int pageGeneration;
     private int apiGeneration = -1;
 
@@ -75,7 +77,7 @@ final class TrajectorySync {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 if (!url.equals(view.getUrl())) return;
-                if (isCampusLogin(Uri.parse(url))) signIn(account, submit);
+                if (isCampusLogin(Uri.parse(url))) signIn(pageGeneration, 12);
                 else if (isPortal()) {
                     int ready = pageGeneration;
                     callbacks.postDelayed(() -> { if (ready == pageGeneration) readViaApi(reader, ready); }, 1200);
@@ -88,6 +90,10 @@ final class TrajectorySync {
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) callbacks.post(() -> finish(null, "暂时无法连接学校门户，请重试"));
+            }
+            @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse error) {
+                if (request.isForMainFrame()) callbacks.post(() ->
+                        finish(null, "学校门户暂时无法访问（HTTP " + error.getStatusCode() + "）"));
             }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 finish(null, "读取中断，请重试");
@@ -117,13 +123,14 @@ final class TrajectorySync {
         return allowed(target) && "ehall.nynu.edu.cn".equals(target.getHost());
     }
 
-    private void signIn(String account, String script) {
-        if (loginGeneration == pageGeneration) return;
-        if (loginGeneration >= 0) {
-            finish(null, "统一认证未完成，请在「我的」检查校园登录");
+    private void signIn(int generation, int remaining) {
+        if (portal == null || generation != pageGeneration || portal.getUrl() == null ||
+                !isCampusLogin(Uri.parse(portal.getUrl())) || submitting) return;
+        if (loginSubmitted) {
+            if (generation != loginGeneration) finish(null, "统一认证未完成，请在「我的」检查校园登录");
             return;
         }
-        loginGeneration = pageGeneration;
+        loginGeneration = generation;
         LearningVault vault = host.schoolVault();
         String[] saved = vault != null && (vault.status() & 2) != 0 ? vault.read() : null;
         if (saved == null) {
@@ -137,12 +144,19 @@ final class TrajectorySync {
             }
             JSONObject args = new JSONObject().put("kind", "account").put("account", account)
                     .put("password", saved[1]).put("fromVault", true);
-            int generation = pageGeneration;
+            submitting = true;
             portal.evaluateJavascript("(() => location.origin === " + JSONObject.quote(AUTH_ORIGIN)
-                    + " && (" + script + ")(" + args + "))()", submitted -> {
-                if (portal != null && generation == pageGeneration && !"true".equals(submitted)) {
-                    finish(null, "需要重新登录或完成学校验证，请在「我的」检查校园登录");
+                    + " && (" + submit + ")(" + args + "))()", submitted -> {
+                submitting = false;
+                if ("true".equals(submitted)) {
+                    loginSubmitted = true;
+                    if (portal != null && pageGeneration != generation && portal.getUrl() != null
+                            && isCampusLogin(Uri.parse(portal.getUrl()))) signIn(pageGeneration, remaining);
+                    return;
                 }
+                if (portal == null || generation != pageGeneration) return;
+                if (remaining > 0) callbacks.postDelayed(() -> signIn(generation, remaining - 1), 350);
+                else finish(null, "需要重新登录或完成学校验证，请在「我的」检查校园登录");
             });
         } catch (JSONException error) {
             finish(null, "未能准备学校登录，请重试");
@@ -205,6 +219,7 @@ final class TrajectorySync {
 
     private void finish(String rows, String error) {
         if (isClosed) return;
+        if (rows != null) android.webkit.CookieManager.getInstance().flush();
         close();
         completion.accept(rows, error);
     }

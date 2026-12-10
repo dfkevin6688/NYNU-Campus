@@ -49,7 +49,10 @@ final class LearningVault {
         return (saved ? (auto.isFile() ? 3 : 1) : 0) | (saved || remember.isFile() ? 4 : 0);
     }
     synchronized boolean enableRemember() {
-        try { return remember.isFile() || remember.createNewFile(); }
+        try {
+            if ((status() & 1) != 0) return setAuto(true);
+            return remember.isFile() || remember.createNewFile();
+        }
         catch (Exception ignored) { return false; }
     }
     synchronized boolean setAuto(boolean enabled) {
@@ -68,8 +71,6 @@ final class LearningVault {
     }
     synchronized boolean save(String account, String password) {
         if (account.isEmpty() || account.length() > 128 || password.isEmpty() || password.length() > 256) return false;
-        // A new explicit sign-in never inherits a previous account's auto-login permission.
-        if (!setAuto(false)) return false;
         byte[] plain = null;
         FileOutputStream file = null;
         try {

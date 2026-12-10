@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  默认禁止明文 HTTP。唯一例外是馆方的 CAS 回跳地址 lsp-s.chaoxing.com。
+  默认禁止明文 HTTP。例外为馆方的 CAS 回跳和校内教务站点。
 
   实测（2026-12-04）：
   - 该回跳页 https 也能连上、票据也能验（302），但验完服务端**强制 302 回 http**，
@@ -19,9 +19,10 @@
         </trust-anchors>
     </base-config>
 
-    <!-- 唯一允许明文的域名 -->
+    <!-- 仅为各自的官方旧站保留明文连接 -->
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">lsp-s.chaoxing.com</domain>
+        <domain includeSubdomains="false">nysyjw.nynu.edu.cn</domain>
     </domain-config>
 
     <!-- 显式钉死其余相关域名的 HTTPS 要求，避免日后放宽 base-config 时被顺带放开 -->

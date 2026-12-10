@@ -1,7 +1,6 @@
 async function readAcademicData(kind, timetable, expectedAccount = "") {
-  const directClassroom = kind === "classroom" && location.hostname === "nysyjw.nynu.edu.cn" &&
-    ["http:", "https:"].includes(location.protocol);
-  const portal = directClassroom ? location.origin : "https://vpn.nynu.edu.cn";
+  const directAcademic = ["http://nysyjw.nynu.edu.cn", "https://nysyjw.nynu.edu.cn"].includes(location.origin);
+  const portal = directAcademic ? location.origin : "https://vpn.nynu.edu.cn";
   const clean = (value) => value.normalize("NFKC").replace(/\s+/g, "");
   const text = (node) => node?.textContent.trim() || "";
   const termPattern = /(\d{4})\s*[-–—]\s*(\d{4})\s*学年\s*第\s*([一二12])\s*学期/;
@@ -46,7 +45,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
   }
 
   function academicPrefix() {
-    if (directClassroom) return "/nysfjw/";
+    if (directAcademic) return "/nysfjw/";
     const jw = frames(window).find(w => { try { return w.document.querySelector(".left-menu .menu-item"); } catch { return false; } });
     if (!jw) return "";
     const match = jw.location.pathname.match(/^\/http\/[0-9a-f]+\//);
@@ -611,7 +610,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       .map(el => text(el).match(/^\[([\da-z-]+)\]\s*([^\r\n]*)/i)).find(Boolean),
       "教务平台未显示当前学号");
     const [, account, rawName] = header;
-    if (expectedAccount && expectedAccount !== account)
+    if (expectedAccount && expectedAccount.toLowerCase() !== account.toLowerCase())
       return {code:"login_required", error:"教务平台仍登录着另一学校账号"};
     const schoolName = rawName.trim();
     const identity = {schoolAccount: account,

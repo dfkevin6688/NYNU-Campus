@@ -22,6 +22,15 @@ function readAcademicCache(key) {
 const schoolAccountKey = "nynu-school-account";
 const schoolAccountsKey = "nynu-saved-school-accounts";
 let activeSchoolAccount = readAcademicCache(schoolAccountKey);
+if (location.pathname === "/android_asset/index.html") {
+  try {
+    const confirmed = window.CampusAccount?.confirmedSchoolAccount?.();
+    if (validSchoolAccount(confirmed) && !validSchoolAccount(activeSchoolAccount)) {
+      activeSchoolAccount = confirmed;
+      localStorage.setItem(schoolAccountKey, JSON.stringify(confirmed));
+    }
+  } catch {}
+}
 const storedSchoolAccounts = readAcademicCache(schoolAccountsKey);
 const savedSchoolAccounts = new Set([
   ...(Array.isArray(storedSchoolAccounts) ? storedSchoolAccounts : []),
@@ -36,6 +45,8 @@ function activeSchoolName() {
   return typeof name === "string" ? name : "";
 }
 function setSchoolAccount(account, name = "") {
+  if (validSchoolAccount(activeSchoolAccount) && validSchoolAccount(account) &&
+      activeSchoolAccount.toLowerCase() === account.toLowerCase()) account = activeSchoolAccount;
   if (validSchoolAccount(account) && !readAcademicCache(schoolNameKey(account)) && typeof name === "string" &&
       /^[\p{L}\p{M}][\p{L}\p{M} .·•’'-]{0,59}$/u.test(name.trim())) {
     try { localStorage.setItem(schoolNameKey(account), JSON.stringify(name.trim())); } catch {}

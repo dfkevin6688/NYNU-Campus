@@ -442,6 +442,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface public boolean forgetLearningCredentials() {
             return mainBridge == this && learningVault != null && learningVault.forget();
         }
+        @JavascriptInterface public String confirmedSchoolAccount() {
+            return mainBridge == this ? getPreferences(MODE_PRIVATE).getString("confirmedSchoolAccount", "") : "";
+        }
+
         @JavascriptInterface public int schoolCredentialStatus() {
             return mainBridge == this && schoolVault != null ? schoolVault.status() : 0;
         }
@@ -483,7 +487,7 @@ public class MainActivity extends Activity {
                     String user = account, secret = password;
                     if ("account".equals(kind) && manualSaved) {
                         String[] pair = schoolVault.read();
-                        if (pair == null || (!account.isEmpty() && !account.equals(pair[0]))) {
+                        if (pair == null || (!account.isEmpty() && !account.equalsIgnoreCase(pair[0]))) {
                             if (pair != null) java.util.Arrays.fill(pair, null);
                             syncComplete(null,"当前学校账号没有匹配的已保存凭据，请手动登录",true);
                             return;
@@ -501,7 +505,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface public void powerQuery(String id, String mode, String params) {
+        @JavascriptInterface public void powerQuery(String id, String mode, String params, String schoolAccount) {
             runOnUiThread(() -> {
                 if (isDestroyed() || screen == null
                         || !"file:///android_asset/index.html".equals(screen.getUrl())) return;
@@ -519,7 +523,8 @@ public class MainActivity extends Activity {
                 }
                 try {
                     powerRequest = id;
-                    sync = new AccountSync(MainActivity.this, root, "power", "", "",
+                    String account = schoolAccount != null && schoolAccount.matches("[A-Za-z0-9-]{4,40}") ? schoolAccount : "";
+                    sync = new AccountSync(MainActivity.this, root, "power", account, "",
                             SystemClock.elapsedRealtime(), "", false, false, mode, params, id);
                     sync.start();
                 } catch (Exception error) {
@@ -1193,6 +1198,7 @@ public class MainActivity extends Activity {
                 CookieManager cookies = CookieManager.getInstance();
                 Runnable complete = () -> {
                     cookies.flush();
+                    getPreferences(MODE_PRIVATE).edit().remove("confirmedSchoolAccount").apply();
                     clearingSession = false;
                     if (screen != null && !isDestroyed() && !isFinishing()) {
                         screen.evaluateJavascript("window.accountResult({cleared:true},'',false)", null);
@@ -1211,7 +1217,7 @@ public class MainActivity extends Activity {
                     }
                     cookies.removeAllCookies(ignored -> complete.run());
                 }
-                else AccountSync.clearSchoolSession(complete);
+                else AccountSync.clearSchoolSession(() -> AccountSync.clearCampusSession(complete));
             });
         }
 
@@ -1818,6 +1824,12 @@ public class MainActivity extends Activity {
         screen.evaluateJavascript("window.accountStep(" + JSONObject.quote(detail) + ")", null);
     }
     void syncAuthenticated(JSONObject identity) {
+        if (identity != null) {
+            String account = identity.optString("schoolAccount");
+            if (account.matches("[A-Za-z0-9-]{4,40}")) {
+                getPreferences(MODE_PRIVATE).edit().putString("confirmedSchoolAccount", account).apply();
+            }
+        }
         if (screen == null) return;
         screen.evaluateJavascript("window.accountProgress && window.accountProgress("
                 + (identity == null ? "null" : identity.toString()) + ")", null);
