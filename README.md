@@ -4,7 +4,7 @@
 
 这是一个用 Vibe Coding 方式做出来的个人项目，开发中使用 ChatGPT、Codex 和 DeepSeek 辅助实现、调试和迭代。本项目不是学校、学习通或图书馆的官方应用。课表、考试、成绩、作业要求、宿舍余额和图书到期日以官方平台为准。
 
-本人才疏学浅，计算机基础很薄弱，本项目依靠ai构建，0.5版本基本已覆盖大多数场景，耗费chatgpt 6.2Astra，6.2sol合计5.36亿token（订阅制），deepseek将近25亿token。服务端目前是阿里云双核1g轻量应用型服务器，曾在 600 人同时各看 6 张图片的场景中完成测试，P95 约 2.4 秒；持续访问时的容量还要结合实际负载评估。
+本人才疏学浅，计算机基础很薄弱，本项目依靠ai构建，0.5版本基本已覆盖大多数场景，使用chatgpt 6.2Astra，6.2sol，deepseek v4.1flash(1017)。服务端目前是阿里云双核1g轻量应用型服务器，曾在 600 人同时各看 6 张图片的场景中完成测试，P95 约 2.4 秒；持续访问时的容量还要结合实际负载评估。
 
 ## 主要功能
 
@@ -124,11 +124,10 @@ Linux / macOS：
 - **U净洗衣**：参考 [baijuqi/ujing-mini](https://github.com/baijuqi/ujing-mini)（MIT）、[Alansmaolt/SchedR](https://github.com/Alansmaolt/SchedR)（MIT）、[jalenzz/liteU](https://github.com/jalenzz/liteU)、[funcfang/U-Clean-Reserve](https://github.com/funcfang/U-Clean-Reserve)、[Huoyuuu/ujing-laundry](https://github.com/Huoyuuu/ujing-laundry)，确认扫码、下单、支付宝拉起和订单状态。
 - **随行校园电费**：参考 [WankkoRee/SchoolPowerCrawlerAndDisplayor](https://github.com/WankkoRee/SchoolPowerCrawlerAndDisplayor)（“电宝”），确认站点、学校编号和三个查询接口；本项目为独立实现，并在本校网络下重新实测。
 - **超星图书馆、学校统一认证、学习通、教务**：按官方网页的实际请求实现，没有复制第三方客户端源码。
-
 以上项目与本项目没有隶属或合作关系；如原项目有独立许可，以原项目为准。感谢这些作者把只能靠试出来的接口经验公开出来。
 
 ## 致谢与许可
 
-部分界面布局和交互设计参考 BUCT One。图标是 AI 辅助制作的「月季书页」原创设计，背景纹理由程序生成。
+部分界面布局和交互设计参考 教务助手(https://github.com/znjhahaha/zhengfang-apk)。图标是 AI 辅助制作的「月季书页」原创设计，背景纹理由程序生成。
 
 本项目采用 [GNU GPL v3.0](LICENSE)。
