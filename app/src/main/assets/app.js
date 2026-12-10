@@ -2430,7 +2430,7 @@ function showLaunchSettings() {
 const themes = {system:"跟随系统", light:"浅色", dark:"深色"};
 function showAboutApp() {
   const version = versionLabel();
-  const changes = version === "0.5.8" ? '<h3>本次更新</h3><ul>' +
+  const changes = version === "0.5.7" ? '<h3>本次更新</h3><ul>' +
     "<li>改善校园登录状态保持，电费刷新失败时保留上次读数。</li>" +
     "<li>可在登录设置中补存校园密码，改善电费和行为轨迹续登。</li>" +
     "<li>改善校园网教务访问和学习通登录与课程列表读取。</li></ul>" :
