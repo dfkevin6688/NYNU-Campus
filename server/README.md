@@ -203,31 +203,31 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 把签名 APK 放到：
 
 ```text
-/var/www/nynu-campus-beta/nynu-campus-0.5.6-50-r2.apk
+/var/www/nynu-campus-beta/nynu-campus-0.5.7-53.apk
 ```
 
-先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。以下 SHA-256 对应项目的 0.5.6 统计修订包，自建包请填写实际摘要。
+先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。以下 SHA-256 对应项目的 0.5.7 正式包，自建包请填写实际摘要。
 
 ```json
 {
-  "versionCode": 50,
+  "versionCode": 53,
   "minVersionCode": 44,
-  "versionName": "0.5.6",
-  "notes": "新增空教室、空调遥控的使用统计。仅在用户主动开启使用统计时记录模块打开次数。",
-  "apk": "/releases/nynu-campus-0.5.6-50-r2.apk",
-  "sha256": "38c142ab639914b40ae48b3a6624eb981136111921e4e504625b77e93f331e9e"
+  "versionName": "0.5.7",
+  "notes": "改善校园登录状态、电费缓存与校园密码续登。改善校园网教务访问，以及学习通登录与课程列表读取。",
+  "apk": "/releases/nynu-campus-0.5.7-53.apk",
+  "sha256": "494e0cf91be4ed180e69a10961410dfa62f923ca464e78ac80ff13441282958c"
 }
 ```
 
-确保 Nginx 能读取 APK，Gunicorn 能读取清单（默认可用 `0644`）。`/v1/update` 每次请求读取当前清单，仅替换 APK 与清单时无需重启服务。0.5.6 的最低版本仍为 44，`minVersionCode` 独立于当前发布版本配置。
+确保 Nginx 能读取 APK，Gunicorn 能读取清单（默认可用 `0644`）。`/v1/update` 每次请求读取当前清单，仅替换 APK 与清单时无需重启服务。0.5.7 的最低版本仍为 44，`minVersionCode` 独立于当前发布版本配置。
 
 验证：
 
 ```bash
 curl -fsS https://cat.example.com/nynu/v1/update
-curl -fsSLo /tmp/nynu-campus-0.5.6-50-r2.apk \
-  https://cat.example.com/nynu/releases/nynu-campus-0.5.6-50-r2.apk
-sha256sum /tmp/nynu-campus-0.5.6-50-r2.apk
+curl -fsSLo /tmp/nynu-campus-0.5.7-53.apk \
+  https://cat.example.com/nynu/releases/nynu-campus-0.5.7-53.apk
+sha256sum /tmp/nynu-campus-0.5.7-53.apk
 ```
 
 客户端在配置的服务地址后拼接 `/v1/update` 或清单中的 APK 路径。服务地址若以 `/nynu` 结尾，清单的 `apk` 字段仍写 `/releases/...`。

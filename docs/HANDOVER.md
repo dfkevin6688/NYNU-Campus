@@ -1,16 +1,17 @@
 # 南师一览开发交接
 
-截至 2026-12-09，GitHub Release 与 OTA 均提供 **0.5.6.1（versionCode 52）**。源码标签为 `v0.5.6.1`，对应提交 `d4f07d5`。[v0.5.6.1 发布页](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.5.6.1)
+GitHub Release 与 OTA 均提供 **0.5.7（versionCode 53）**。[v0.5.7 发布页](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.5.7)
 
 | 核对项 | 值 |
 |---|---|
-| GitHub 与 OTA APK | `nynu-campus-0.5.6.1-52.apk`，1,706,863 字节 |
-| APK SHA-256 | `332a3ae4c11ec047acdc18ccf85a9bfc87dda80e89b35f760d7b2e5280c1a8a5` |
+| GitHub 与 OTA APK | `nynu-campus-0.5.7-53.apk`，1,709,255 字节 |
+| APK SHA-256 | `494e0cf91be4ed180e69a10961410dfa62f923ca464e78ac80ff13441282958c` |
 | OTA 最低版本 | `minVersionCode: 44`，与最新版本号分别配置 |
 | 数据库 | 结构版本 2，由 `server/migrate.py` 维护 |
 
-## 最近两次发布
+## 最近发布
 
+- **0.5.7** 改善校园登录状态保持、密码补存及电费和行为轨迹续登。增加校内教务回退入口，学习通从官方 HTTPS 课程列表发起登录。已核对 GitHub 和 OTA 安装包并完成装机，真实账号联网流程仍待复测。
 - **0.5.6.1** 修复今日卡片长按后无法直接上下拖动的问题。未设置宿舍时，登录进度隐藏宿舍电量。更新「关于南师一览」页面。
 - **0.5.6** 新增空教室查询和本学期的筛选目录，更新行为轨迹与教务读取，修复今日卡片刷新跳回顶部及电费充值漏记，格力空调屏显保留三项。
 - **0.5.6 统计修订版** 补齐空教室与空调遥控的打开次数统计，后台归在「今天」下。用户开启可选统计后才上报，旧 0.5.6 可手动覆盖。
