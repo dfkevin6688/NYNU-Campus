@@ -65,6 +65,7 @@ final class TrajectorySync {
         portal.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         portal.getSettings().setJavaScriptEnabled(true);
         portal.getSettings().setDomStorageEnabled(true);
+        portal.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK);
         portal.getSettings().setAllowFileAccess(false);
         portal.getSettings().setAllowContentAccess(false);
         portal.getSettings().setUseWideViewPort(true);

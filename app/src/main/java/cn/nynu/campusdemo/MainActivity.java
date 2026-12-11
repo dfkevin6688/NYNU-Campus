@@ -24,6 +24,7 @@ public class MainActivity extends Activity {
     private volatile WebView screen;
     private volatile AccountBridge mainBridge;
     private final ExecutorService acIrExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService reportExecutor = Executors.newSingleThreadExecutor();
     private FrameLayout root;
     private AccountSync sync;
     private LearningInbox learningInbox;
@@ -128,7 +129,8 @@ public class MainActivity extends Activity {
     }
 
     private boolean ujingCheckoutEnabled() {
-        return (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        // 正式包内开放支付跳转：支付宝订单串自带商户身份，不依赖本应用的包名/签名。
+        return true;
     }
 
     @SuppressWarnings("deprecation")
@@ -463,6 +465,37 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean forgetSchoolCredentials() {
             return mainBridge == this && schoolVault != null && schoolVault.forget();
+        }
+        @JavascriptInterface public void reportError(String payload) {
+            if (mainBridge != this) return;
+            reportExecutor.execute(() -> {
+                try {
+                    String origin = getString(R.string.campus_service_origin);
+                    if (origin == null || origin.trim().isEmpty()) return;
+                    android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+                    long code = android.os.Build.VERSION.SDK_INT >= 28
+                            ? info.getLongVersionCode() : info.versionCode;
+                    org.json.JSONObject body = new org.json.JSONObject(payload == null ? "{}" : payload);
+                    body.put("version", String.valueOf(info.versionName));
+                    body.put("version_code", code);
+                    body.put("device", android.provider.Settings.Secure.getString(
+                            getContentResolver(), android.provider.Settings.Secure.ANDROID_ID));
+                    byte[] bytes = body.toString().getBytes("UTF-8");
+                    if (bytes.length > 30000) return;
+                    java.net.HttpURLConnection connection =
+                            (java.net.HttpURLConnection) new java.net.URL(origin + "/v1/error-report").openConnection();
+                    connection.setConnectTimeout(8000);
+                    connection.setReadTimeout(12000);
+                    connection.setRequestMethod("POST");
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    connection.setRequestProperty("X-NYNU-Version", String.valueOf(code));
+                    connection.getOutputStream().write(bytes);
+                    connection.getResponseCode();
+                    connection.disconnect();
+                } catch (Exception ignored) {
+                }
+            });
         }
         @JavascriptInterface public void connect(String kind, String account, String password, String homeworkScope,
                                                boolean remember, boolean manualSaved) {
@@ -1878,8 +1911,13 @@ public class MainActivity extends Activity {
                 ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0);
     }
 
+    private void tempReportProbe() {
+        AccountSync.warmCampusProbe();
+    }
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        tempReportProbe();
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
@@ -1950,6 +1988,8 @@ public class MainActivity extends Activity {
         screen = new WebView(this);
         screen.getSettings().setJavaScriptEnabled(true);
         screen.getSettings().setDomStorageEnabled(true);
+        // 主界面是本地页面，缓存模式只影响远程图片/资源。
+        screen.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK);
         screen.getSettings().setAllowContentAccess(false);
         screen.setWebChromeClient(new android.webkit.WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view,
@@ -2012,10 +2052,19 @@ public class MainActivity extends Activity {
     }
 
     private void openWidgetIntent(Intent intent) {
-        if (screen == null || intent == null || !CampusWidget.OPEN.equals(intent.getAction())) return;
+        if (screen == null || intent == null) return;
+        boolean widget = CampusWidget.OPEN.equals(intent.getAction());
+        boolean shortcut = "cn.nynu.campusdemo.SHORTCUT".equals(intent.getAction());
+        if (!widget && !shortcut) return;
         String page = intent.getStringExtra("page");
-        if (!"home".equals(page) && !"grid".equals(page)) return;
-        screen.evaluateJavascript("typeof window.openWidgetPage === 'function' && (window.openWidgetPage("
+        if (page == null) return;
+        if (widget) {
+            if (!"home".equals(page) && !"grid".equals(page)) return;
+        } else if (!page.matches("[a-z-]{2,16}")) {
+            return;
+        }
+        String function = widget ? "openWidgetPage" : "openShortcutPage";
+        screen.evaluateJavascript("typeof window." + function + " === 'function' && (window." + function + "("
                 + JSONObject.quote(page) + "),true)", result -> {
             if ("true".equals(result)) intent.setAction(Intent.ACTION_MAIN);
         });
@@ -2025,6 +2074,7 @@ public class MainActivity extends Activity {
         if (learningInbox != null) learningInbox.close();
         mainBridge = null;
         acIrExecutor.shutdownNow();
+        reportExecutor.shutdownNow();
         if (sync != null) sync.close();
         if (librarySync != null) librarySync.close();
         clearTrajectorySync();

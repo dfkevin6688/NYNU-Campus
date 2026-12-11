@@ -4,6 +4,7 @@ const water = (() => {
   const TERMS = "nynu-water-terms-v1";
   const DEVICES = "nynu-water-devices-v1";
   const TARGET = "nynu-water-target-ml";
+  const BILLS = "nynu-water-bills-v1";
   let stage = "terms";      // terms | login | ready
   let busy = false;
   let phone = "";
@@ -773,11 +774,26 @@ const water = (() => {
     }
   }
 
+  function readBillsCache() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(BILLS) || "null");
+      if (!raw || !Array.isArray(raw.bills)) return null;
+      if (raw.phone && phone && raw.phone !== phone) return null;
+      return raw.bills;
+    } catch { return null; }
+  }
+
+  function saveBillsCache(list) {
+    try { localStorage.setItem(BILLS, JSON.stringify({phone, at: Date.now(), bills: list})); }
+    catch {}
+  }
+
   function loadBills() {
     busy = true; message = "正在刷新账单…"; render();
     call("bills", {}, data => {
       bills = Array.isArray(data.bills) ? data.bills : [];
       todayBillAttempt = 0;
+      saveBillsCache(bills);
       message = bills.length ? "" : "还没有消费记录";
       if (tab === "water") render();
     });
@@ -797,10 +813,12 @@ const water = (() => {
       if (data.loggedIn) {
         phone = data.phone || phone;
         stage = "ready";
+        // 先渲染本地缓存，网络请求只在用户点「刷新账单/查积分」时触发。
+        const cached = readBillsCache();
+        if (cached) bills = cached;
         render();
         if (authorized) poll();
-        loadBills();
-        loadPointsStatus();
+        if (!cached) loadBills();
         if (authorized && Date.now() < pollUntil) poll();
       } else {
         stage = "login";

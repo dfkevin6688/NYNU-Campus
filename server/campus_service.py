@@ -56,6 +56,20 @@ CREATE TABLE IF NOT EXISTS feedback (
     id INTEGER PRIMARY KEY, term TEXT NOT NULL, course TEXT NOT NULL, method TEXT NOT NULL,
     UNIQUE(term,course,method)
 );
+CREATE TABLE IF NOT EXISTS error_reports (
+    id INTEGER PRIMARY KEY,
+    received TEXT NOT NULL,
+    version TEXT NOT NULL,
+    version_code INTEGER NOT NULL,
+    device TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    code TEXT NOT NULL,
+    message TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS error_reports_received ON error_reports(received);
+CREATE INDEX IF NOT EXISTS error_reports_kind ON error_reports(kind);
 CREATE TABLE IF NOT EXISTS rules (
     term TEXT NOT NULL, course TEXT NOT NULL, method TEXT NOT NULL,
     PRIMARY KEY(term,course)
@@ -536,7 +550,7 @@ def cancel_suggestion(db, data):
 ADMIN_NAV = (
     ("数据", (("", "使用概览"),)),
     ("运营", (("feedback", "进度反馈"), ("courses", "课程反馈与规则"),
-              ("devices", "设备与权限"))),
+              ("devices", "设备与权限"), ("errors", "错误报告"))),
     ("咪咪档案", (("reviews", "公审历史"), ("appeals", "纠错记录"),
                   ("changes", "变更记录"))),
 )
@@ -603,6 +617,71 @@ def feedback_list(rows, *, preview=False):
         return '<p class="empty">暂无反馈</p>'
     mode = " is-preview" if preview else ""
     return f'<ul class="feedback-list{mode}" aria-label="应用功能反馈">{entries}</ul>'
+
+
+def save_error_report(db, data):
+    """Store one client error report; the caller only sends it after user consent."""
+    if not isinstance(data, dict):
+        raise ValueError("format")
+
+    def text(key, limit):
+        value = data.get(key, "")
+        if not isinstance(value, str):
+            return ""
+        cleaned = re.sub(r"[^0-9A-Za-z\u4e00-\u9fa5 .:/_\-()\[\]#,=&?%+!]", "", value)
+        return cleaned[:limit]
+
+    version = text("version", 24)
+    kind = text("kind", 24)
+    phase = text("phase", 32)
+    code = text("code", 40)
+    message = text("message", 240)
+    detail = data.get("detail")
+    detail_text = json.dumps(detail, ensure_ascii=False)[:6000] if isinstance(detail, (dict, list)) else "{}"
+    raw_device = text("device", 80)
+    device = hashlib.sha256(("error:" + (raw_device or "unknown")).encode()).hexdigest()[:16]
+    try:
+        version_code = int(data.get("version_code") or 0)
+    except (TypeError, ValueError):
+        version_code = 0
+    if not kind or not message:
+        raise ValueError("missing")
+    hour = iso_now()[:13]
+    used = db.execute("SELECT COUNT(*) FROM error_reports WHERE device=? AND substr(received,1,13)=?",
+                      (device, hour)).fetchone()[0]
+    if used >= 5:
+        return {"accepted": False, "reason": "rate"}
+    db.execute("INSERT INTO error_reports(received,version,version_code,device,kind,phase,code,message,detail)"
+               " VALUES (?,?,?,?,?,?,?,?,?)",
+               (iso_now(), version, version_code, device, kind, phase, code, message, detail_text))
+    return {"accepted": True}
+
+
+def errors_page(db, kind=""):
+    kind = kind if re.fullmatch(r"[0-9A-Za-z_\-]{1,24}", kind or "") else ""
+    total = db.execute("SELECT COUNT(*) FROM error_reports" + (" WHERE kind=?" if kind else ""),
+                       (kind,) if kind else ()).fetchone()[0]
+    rows = db.execute("SELECT received,version,version_code,kind,phase,code,message,detail FROM error_reports"
+                      + (" WHERE kind=?" if kind else "") +
+                      " ORDER BY received DESC, id DESC LIMIT 300",
+                      (kind,) if kind else ()).fetchall()
+    kinds = [row[0] for row in db.execute(
+        "SELECT kind, COUNT(*) c FROM error_reports GROUP BY kind ORDER BY c DESC LIMIT 12").fetchall()]
+    chips = ['<a class="chip" href="?">全部</a>']
+    for name in kinds:
+        active = " active" if name == kind else ""
+        chips.append(f'<a class="chip{active}" href="?kind={escape(name)}">{escape(name)}</a>')
+    items = []
+    for received, version, version_code, name, phase, code, message, detail in rows:
+        items.append(
+            f'<li class="feedback-entry"><time>{escape(str(received)[:19].replace("T", " "))}</time>'
+            f'<span class="feedback-kind">{escape(str(name))} · {escape(str(phase))} · {escape(str(code))}</span>'
+            f'<p class="feedback-message">{escape(str(message))}\n'
+            f'<small>{escape(str(version))} ({version_code}) · {escape(str(detail)[:280])}</small></p></li>')
+    body = (f'<section class="card wide suggestions"><div class="chips">{"".join(chips)}</div>'
+            f'<p class="sub">共 {total} 条 · 最多显示最近 300 条 · 北京时间</p>'
+            f'<ul class="feedback-list">{"".join(items) or "<li class=\"feedback-entry\">暂无记录</li>"}</ul></section>')
+    return admin_document("错误报告", "用户同意后上报的同步失败信息", body, back=True)
 
 
 def feedback_page(db, category=""):
@@ -2375,7 +2454,7 @@ class Handler(BaseHTTPRequestHandler):
                 with database() as db:
                     rows = db.execute("SELECT course, method FROM rules WHERE term = ? ORDER BY course", (term,)).fetchall()
                 return self.reply(200, {"term":term, "rules": [{"course": course, "method": method} for course, method in rows]})
-            if path.path in ("/admin", "/admin/feedback", "/admin/courses", "/admin/devices", "/admin/reviews", "/admin/appeals", "/admin/changes"):
+            if path.path in ("/admin", "/admin/feedback", "/admin/courses", "/admin/devices", "/admin/reviews", "/admin/appeals", "/admin/changes", "/admin/errors"):
                 if self.limited(80): return self.error(429)
                 if not self.authorized(): return
                 query = parse_qs(path.query)
@@ -2392,6 +2471,8 @@ class Handler(BaseHTTPRequestHandler):
                         page = changes_page(db)
                     elif path.path == "/admin/appeals":
                         page = appeals_page(db, query.get("status", [""])[0] == "pending")
+                    elif path.path == "/admin/errors":
+                        page = errors_page(db, query.get("kind", [""])[0])
                     else:
                         if "from" in query or "to" in query:
                             end = parse_day(query.get("to", [str(today())])[0])
@@ -2422,7 +2503,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if route not in ("/v1/stats", "/v1/feedback", "/v1/suggestions", "/admin/review", "/admin/device",
                              "/v1/device", "/v1/cats/photos", "/v1/cats/gallery", "/v1/cats/note",
-                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/cats/photo/tag", "/v1/admin/photo/identities", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel", "/v1/cats/submissions", "/v1/cats/photo/cancel", "/v1/admin/cat", "/v1/reviews/references", "/admin/appeals/cancel"):
+                             "/v1/cats/catalog", "/v1/cats/updates", "/v1/cats/photo", "/v1/cats/preview", "/v1/cats/photo/delete", "/v1/cats/like", "/v1/appeals", "/v1/review/next", "/v1/review/vote", "/v1/cats/photo/tag", "/v1/admin/photo/identities", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover", "/v1/cats/ranking", "/v1/cats/vote", "/v1/suggestions/cancel", "/v1/appeals/cancel", "/v1/error-report", "/v1/cats/submissions", "/v1/cats/photo/cancel", "/v1/admin/cat", "/v1/reviews/references", "/admin/appeals/cancel"):
                 return self.error(404)
             if not self.app_version_allowed(route): return
             quota = {"/admin/review": 120, "/v1/suggestions": 24, "/v1/cats/photos": 12,
@@ -2433,10 +2514,10 @@ class Handler(BaseHTTPRequestHandler):
                      "/v1/admin/cover": 240, "/v1/cats/ranking": 120, "/v1/cats/vote": 60,
                      "/v1/suggestions/cancel": 24, "/v1/appeals/cancel": 24,
                      "/v1/cats/submissions": 60, "/v1/cats/photo/cancel": 24,
-                     "/v1/admin/cat": 60, "/v1/reviews/references": 60}.get(route, 40)
+                     "/v1/admin/cat": 60, "/v1/reviews/references": 60, "/v1/error-report": 20}.get(route, 40)
             if not RATE_LIMIT_DISABLED and self.limited(quota): return self.error(429)
             size = int(self.headers.get("Content-Length", "0"))
-            max_size = 7 * 1024 * 1024 if route in ("/v1/cats/photos", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover") else 24000
+            max_size = 7 * 1024 * 1024 if route in ("/v1/cats/photos", "/v1/admin/import", "/v1/admin/preview", "/v1/admin/cover") else (32768 if route == "/v1/error-report" else 24000)
             if not 0 < size <= max_size: return self.error(413)
             if route == "/admin/review":
                 if not self.authorized(): return
@@ -2633,6 +2714,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data, dict): return self.error()
                 with database() as db:
                     result = vote_review(db, data.get("token"), data.get("task_id"), data.get("vote"))
+                return self.reply(200, result)
+            if route == "/v1/error-report":
+                with database() as db:
+                    result = save_error_report(db, data)
                 return self.reply(200, result)
             if route == "/v1/stats":
                 with database() as db:

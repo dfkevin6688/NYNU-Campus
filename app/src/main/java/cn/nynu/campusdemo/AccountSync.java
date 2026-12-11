@@ -233,6 +233,8 @@ final class AccountSync {
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setJavaScriptCanOpenWindowsAutomatically(school);
         web.getSettings().setDomStorageEnabled(true);
+        // 复用网关与教务的 CSS/JS/字体，减少每次同步的重复下载。
+        web.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK);
         web.getSettings().setAllowContentAccess(false);
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setSaveFormData(false);
@@ -304,6 +306,9 @@ final class AccountSync {
                     // 改道登录会主动中断当前页，WebView 会以"未知错误"（ERR_ABORTED）回调，
                     // 这不是网络故障。
                     if (power && powerLoggingIn && error.getErrorCode() == WebViewClient.ERROR_UNKNOWN) return;
+                    // 校园网里 VPN 网关常直接连不上，先尝试校内入口，再报错。
+                    if (school && !campusEntry && error.getErrorCode() != WebViewClient.ERROR_UNKNOWN
+                            && openSchoolCampus()) return;
                     finish(null, power ? "无法连接电费服务（" + where + "，" + networkErrorText(error.getErrorCode()) + "）"
                             : school ? "无法连接学校，请检查网络后重试"
 
@@ -344,9 +349,16 @@ final class AccountSync {
             web.loadUrl(POWER_ENTRY);
         } else if (school) {
             deadline = loginStarted + 120_000;
+            // 校园网内 VPN 网关不可达：能连通校内教务域名就直接走校内入口。
+            if (campusReachable(false)) {
+                campusEntry = true;
+                web.loadUrl(SCHOOL_CAMPUS_ROOT);
+                armWatchdog();
+                return;
+            }
             Runnable enter = () -> { if (!expired()) web.loadUrl(SCHOOL_PORTAL); };
             // Keep a live VPN ticket: clearing it forces a full SSO on every sync.
-            reusedSession = password.isEmpty() && hasSchoolSession();
+            reusedSession = hasSchoolSession();
             if (reusedSession) {
                 directSchoolEntry = true;
                 web.loadUrl(SCHOOL_ACADEMIC_HOME);
@@ -358,6 +370,40 @@ final class AccountSync {
             web.loadUrl(LEARNING_COURSES);
         }
         armWatchdog();
+    }
+
+    private static volatile long campusProbeAt;
+    private static volatile boolean campusProbeHit;
+
+    /** 校内教务域名只在校园网内可解析/连通，用它判断是否绕开 VPN。 */
+    static boolean campusReachable(boolean blocking) {
+        long now = SystemClock.elapsedRealtime();
+        if (campusProbeAt != 0 && now - campusProbeAt < 60_000) return campusProbeHit;
+        if (!blocking) {
+            warmCampusProbe();
+            return false;
+        }
+        boolean hit = false;
+        java.net.HttpURLConnection connection = null;
+        try {
+            connection = (java.net.HttpURLConnection) new java.net.URL(SCHOOL_CAMPUS_ROOT).openConnection();
+            connection.setConnectTimeout(1500);
+            connection.setReadTimeout(1500);
+            connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod("GET");
+            hit = connection.getResponseCode() > 0;
+        } catch (Exception ignored) {
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+        campusProbeAt = SystemClock.elapsedRealtime();
+        campusProbeHit = hit;
+        return hit;
+    }
+
+    static void warmCampusProbe() {
+        if (campusProbeAt != 0 && SystemClock.elapsedRealtime() - campusProbeAt < 60_000) return;
+        new Thread(() -> campusReachable(true), "nynu-campus-probe").start();
     }
 
     private static String networkErrorText(int errorCode) {
@@ -524,7 +570,9 @@ final class AccountSync {
 
     private final Runnable poll = this::read;
     private void schedule() {
-        schedule(300);
+        // 页面刚打开的前 2.5 秒密集轮询，之后放慢，既快又省电。
+        long elapsed = SystemClock.elapsedRealtime() - loginStarted;
+        schedule(elapsed < 2500 ? 100 : 400);
     }
     private void schedule(long delay) {
         if (web == null) return;
@@ -584,10 +632,19 @@ final class AccountSync {
                         : reader + ".then(async schedule=>{if(schedule.error)return schedule;"
                         + "const data=await " + academic + "('account',schedule," + args + ");"
                         + "return data.error?data:{...schedule,...data};})";
-                web.evaluateJavascript("window.__nynuData=null;window.__nynuIdentity=null;"
-                        + academic + "(" + JSONObject.quote(identityKind) + ",null," + args
-                        + ").then(identity=>{if(identity.error)return identity;window.__nynuIdentity=identity;return " + load + ";})"
-                        + ".then(v=>window.__nynuData=v).catch(()=>window.__nynuData={error:'读取教务数据失败'});void 0",
+                String identityCall = academic + "(" + JSONObject.quote(identityKind) + ",null," + args + ")";
+                String serial = "window.__nynuData=null;window.__nynuIdentity=null;"
+                        + identityCall
+                        + ".then(identity=>{if(identity.error)return identity;window.__nynuIdentity=identity;return " + load + ";})"
+                        + ".then(v=>window.__nynuData=v).catch(()=>window.__nynuData={error:'读取教务数据失败'});void 0";
+                // 身份与目标页互不依赖，一起发可以减少一次串行等待。
+                String parallel = "window.__nynuData=null;window.__nynuIdentity=null;"
+                        + "Promise.all([" + identityCall + "," + load + "]).then(function(r){"
+                        + "var identity=r[0],data=r[1];"
+                        + "if(identity&&identity.error){window.__nynuData=identity;return;}"
+                        + "window.__nynuIdentity=identity;window.__nynuData=data;"
+                        + "}).catch(function(){window.__nynuData={error:'读取教务数据失败'}});void 0";
+                web.evaluateJavascript(grades || curriculum ? parallel : serial,
                         v -> { if(current==generation)schedule(); });
             } else web.evaluateJavascript("({identity:window.__nynuIdentity,result:window.__nynuData})", value -> {
                 if (current != generation || expired()) return;

@@ -1119,8 +1119,32 @@ function todayHomeworkCard(all) {
 }
 const library = (() => {
   const sorts = [["relevance", "相关度"], ["publishYear", "出版年"], ["title", "题名"]];
+  const searchCacheKey = "nynu-library-search-v1";
   const state = {q: "", page: 1, rows: 10, location: null, years: 0, sort: "relevance",
     items: [], total: 0, loading: false, error: "", done: false};
+
+  function saveSearchCache() {
+    try {
+      localStorage.setItem(searchCacheKey, JSON.stringify({
+        at: Date.now(), q: state.q, sort: state.sort, years: state.years,
+        location: state.location, total: state.total, items: state.items.slice(0, 30)
+      }));
+    } catch {}
+  }
+
+  function restoreSearchCache() {
+    if (state.items.length) return;
+    try {
+      const raw = JSON.parse(localStorage.getItem(searchCacheKey) || "null");
+      if (!raw || !Array.isArray(raw.items) || !raw.items.length) return;
+      Object.assign(state, {
+        q: raw.q || "", sort: raw.sort || "relevance", years: raw.years || 0,
+        location: raw.location || null, total: raw.total || raw.items.length,
+        items: raw.items, done: true, loading: false, error: ""
+      });
+    } catch {}
+  }
+
   let serial = 0, locations = null, revision = 0, next = null, fetching = false, moreError = false, frame = 0;
   const pending = new Map();
   let warmImages = [];
@@ -1197,6 +1221,7 @@ const library = (() => {
       if (token !== revision) return;
       state.total = page.total; state.items = page.list; state.done = isEnd(page.list);
       state.loading = false;
+      saveSearchCache();
       if (tab === "library") render();
       void prepareCovers(page.list, 0, token);
       queueMore();
@@ -1445,6 +1470,8 @@ const library = (() => {
     const back = btn("‹ 返回今天", "go-home", "tinybtn academic-back");
     if (!nativeApp) return back + title("图书馆", "此功能仅在安卓应用内可用");
     if (!supported()) return back + title("图书馆", "需要更新应用");
+    // 进入页面先显示上次检索缓存，联网检索由「检索」按钮触发。
+    restoreSearchCache();
     const rows = state.items.map(resultRow).join("");
     let body;
     if (state.loading && !state.items.length) body = '<div class="card empty">正在检索…</div>';
@@ -2361,8 +2388,10 @@ function profile() {
   const schoolStatus = connection === "account" ? accountStatus : personal?.schoolLogin
     ? "上次同步 " + new Date(personal.importDate).toLocaleString("zh-CN", {hour12:false})
     : "读取本学期课表及考核方式";
-  const learningStatus = homeworkBusy ? accountStatus : homework ? workSummary() :
-    learningConnected ? "已连接 · 等待同步作业" : "读取本学期待做作业";
+  const learningStatus = homeworkBusy ? accountStatus : homework
+    ? workSummary() + (syncHistory.chaoxing?.at
+        ? " · 上次同步 " + new Date(syncHistory.chaoxing.at).toLocaleString("zh-CN", {hour12:false}) : "")
+    : learningConnected ? "已连接 · 等待同步作业" : "读取本学期待做作业";
   const loginRows =
     (!linked || loginRequired.has("school") ? profileRow("school-login", "grid", "blue", "登录学校账号", "使用学号和学校统一认证密码", !!connection || loggingOut) + syncCard("account", true) : "") +
     (!learningConnected ? profileRow("learning-login", "tasks", "teal", "登录学习通", "使用手机号和学习通密码", !!connection || loggingOut) + syncCard("chaoxing", true) : "");
@@ -2392,7 +2421,8 @@ function profile() {
         unreviewedLearning ? "有 " + unreviewedLearning + " 门新课程待确认" :
         savedHomeworkSelection() ? "已选 " + savedHomeworkSelection().selected.length + " 门" : "未手动选择 · 使用自动匹配",
         !!connection || loggingOut) : "") +
-      profileRow("login-settings", "profile", "teal", "登录设置", "本机密码与 Cookie"))}
+      profileRow("login-settings", "profile", "teal", "登录设置", "本机密码与 Cookie") +
+      profileRow("sync-timings", "profile", "teal", "同步耗时", "最近几次同步的阶段耗时"))}
     ${profileGroup("账号与教务",
       profileRow("account-manager", "profile", "blue", "账号管理", "已保存 " + savedSchoolAccounts.size + " 个学校账号", loggingOut) +
       profileRow("confirm-logout", "swap", "amber", "退出登录",
@@ -3001,6 +3031,71 @@ window.accountResult = (data, message, auth) => {
   if (message) reject(Object.assign(new Error(message), {auth}));
   else resolve(data);
 };
+function classifySyncError(message) {
+  const text = String(message || "");
+  if (/超时|响应时间|网络|连接|握手|域名|SSL/.test(text)) {
+    return {code: "NETWORK", text: text + "（网络类：稍后重试通常就能恢复）"};
+  }
+  if (/登录|会话|认证|密码|凭据/.test(text)) {
+    return {code: "SESSION", text: text + "（会话类：请重新登录后再试）"};
+  }
+  if (/解析|格式|结构|未找到|为空|异常/.test(text)) {
+    return {code: "DATA", text: text + "（数据类：官方页面可能已更新，已保留上次数据）"};
+  }
+  return {code: "UNKNOWN", text};
+}
+
+let errorReportDraft = null;
+const errorReportStamp = key => "nynu-error-report-" + key;
+window.maybeReportSyncError = (kind, phase, message, category) => {
+  if (!nativeApp || typeof window.CampusAccount?.reportError !== "function") return;
+  const text = String(message || "").slice(0, 200);
+  if (!text || /登录|密码|取消|超时/.test(text)) return;
+  const code = category || text.slice(0, 32);
+  const stamp = errorReportStamp(kind + ":" + code);
+  const last = Number(localStorage.getItem(stamp) || 0);
+  if (last && Date.now() - last < 24 * 3600 * 1000) return;
+  errorReportDraft = {kind, phase: phase || "unknown", code, message: text};
+  openSheet("同步失败", '<p class="foot">' + esc(text) + "</p>" +
+    '<p class="foot">可以把这次失败的信息发给我们帮助改进：不包含账号、密码或成绩内容。</p>',
+    btn("发送错误报告", "error-report-send") + btn("暂不", "error-report-skip", "ghost"));
+};
+function sendErrorReport() {
+  const draft = errorReportDraft;
+  errorReportDraft = null;
+  if (!draft) return;
+  try {
+    localStorage.setItem(errorReportStamp(draft.kind + ":" + draft.code), String(Date.now()));
+    window.CampusAccount.reportError(JSON.stringify({
+      kind: draft.kind, phase: draft.phase, code: draft.code, message: draft.message,
+      detail: {page: tab, at: new Date().toISOString()}
+    }));
+    notice("已发送，谢谢你");
+  } catch (error) {
+    notice("发送失败，请稍后再试");
+  }
+  closeSheet();
+}
+
+function showSyncTimings() {
+  const entries = Object.entries(syncHistory).filter(([, value]) => value && Number.isFinite(value.elapsed));
+  if (!entries.length) {
+    openSheet("同步耗时", '<p class="foot">还没有同步记录。</p>');
+    return;
+  }
+  const rows = entries.sort((a, b) => Number(b[1].at) - Number(a[1].at)).map(([kind, value]) => {
+    const phases = (value.phases || []).map(phase =>
+      (syncStages[phase.id] || phase.id) + " " + Math.round(Number(phase.duration) || 0) + "ms").join(" · ");
+    return '<li class="feedback-entry"><time>' + syncDate(Number(value.at) || Date.now()) + "</time>" +
+      '<span class="feedback-kind">' + esc(providers[kind]?.label || kind) + "</span>" +
+      '<p class="feedback-message">总计 ' + Math.round(Number(value.elapsed) || 0) + "ms" +
+      (value.automatic ? " · 自动" : " · 手动") +
+      (value.message ? " · " + esc(String(value.message).slice(0, 60)) : "") +
+      "<small>" + esc(phases) + "</small></p></li>";
+  }).join("");
+  openSheet("同步耗时", '<ul class="feedback-list">' + rows + "</ul>");
+}
+
 async function runAccount(kind, credentials, quiet, full = false, manualSaved = false, catalog = false, inboxCourses = null, classroomQuery = null) {
   if (connection || loggingOut || (kind === "account" && tab !== "profile" && tab !== "schoolLogin")) return;
   connection = kind;
@@ -3090,12 +3185,18 @@ async function runAccount(kind, credentials, quiet, full = false, manualSaved = 
     const message = err.name === "TimeoutError" ? "读取超过响应时间，请重试" :
       err.name === "TypeError" ? "网络连接失败，请重试" : err.message;
     const needsLogin = err.auth && !/超时|超过响应时间|取消/.test(message);
+    const graded = classifySyncError(message);
+    const shown = graded.text;
     trackUsage("sync_fail", kind);
+    if (!needsLogin) {
+      const phase = syncHistory[kind]?.phases?.at(-1)?.id || "";
+      try { window.maybeReportSyncError(kind, phase, message, graded.code); } catch (error) {}
+    }
     if (credentials && !accountAuthenticated) trackUsage("login_fail", kind);
-    finishSync(message, needsLogin);
+    finishSync(shown, needsLogin);
     if (!quiet && !syncProgressProfileOnly(kind)) $("toast").classList.remove("show");
     if (needsLogin && !accountAuthenticated) loginRequired.add(service);
-    const issue = accountAuthenticated && !err.auth ? "已登录，" + message : message;
+    const issue = accountAuthenticated && !err.auth ? "已登录，" + shown : shown;
     if (!quiet && needsLogin && kind === "account" && tab === "profile") manualSyncExpanded = true;
     if (!quiet && needsLogin && kind === "chaoxing") {
       accountForm(kind, issue === "请登录学习通" ? "" : issue, "", full, catalog);
@@ -3224,7 +3325,7 @@ function act(a) {
   if (a === "go-curriculum" && tab === "home") {
     curriculum.reset();
     got("curriculum");
-    if (validSchoolAccount(activeSchoolAccount) && curriculum.missing()) curriculum.refresh();
+    // 进入页面只读缓存，刷新由页面上的按钮触发。
     return;
   }
   if (a === "curriculum-refresh" && tab === "curriculum") { curriculum.refresh(); return; }
@@ -3243,6 +3344,9 @@ function act(a) {
   if (a === "go-ujing") { got("ujing"); return; }
   if (a === "refresh-today-washers" && tab === "home") { void ujing.refreshToday(true); return; }
   if (a === "refresh-today-water" && tab === "home") { water.refreshToday(true); return; }
+  if (a === "error-report-send") { sendErrorReport(); return; }
+  if (a === "sync-timings") { showSyncTimings(); return; }
+  if (a === "error-report-skip") { errorReportDraft = null; closeSheet(); return; }
   if (a.startsWith("ujing-")) { ujing.action(a); return; }
   if (a.startsWith("water-")) { water.action(a); return; }
   if (a.startsWith("lib-")) { library.action(a); return; }
@@ -3700,6 +3804,21 @@ applyTheme();
 window.openWidgetPage = page => {
   if (page === "grid" || page === "home") got(page);
 };
+// 桌面长按图标的快捷方式入口
+window.openShortcutPage = page => {
+  if (!page) return false;
+  if (page === "home" || page === "grid") { got(page); return true; }
+  if (page === "grades") { act("grades"); return true; }
+  if (page === "water") { got("water"); return true; }
+  if (page === "library") { got("library"); return true; }
+  if (page === "ac") { got("ac", false); return true; }
+  if (["ujing", "classroom", "trajectory"].includes(page)) {
+    got("home");
+    setTimeout(() => { try { act("go-" + page); } catch (error) {} }, 150);
+    return true;
+  }
+  return false;
+};
 saveWidgets();
 beginOptionalServices();
 
@@ -3836,8 +3955,7 @@ function refreshVisibleData() {
     render();
   }
   if (tab === "home" && !document.hidden && !$("dialog").open) {
-    water.refreshToday();
-    void ujing.refreshToday();
+    // 首页只读缓存，喝水/洗衣等数据由各卡片的刷新按钮手动触发。
   }
   if (!autoSync || !liveWork || document.hidden || connection || loggingOut || $("dialog").open ||
       !learningConnected || loginRequired.has("learning")) return;
@@ -3866,6 +3984,14 @@ document.addEventListener("visibilitychange", refreshVisibleData);
 window.addEventListener("focus", refreshVisibleData);
 setInterval(refreshVisibleData, 60000);
 queueMicrotask(refreshVisibleData);
+// 上次同步如果因会话失效失败，启动时提前提示，而不是等下次撞上。
+queueMicrotask(() => {
+  try {
+    if (!validSchoolAccount(activeSchoolAccount) || connection || loggingOut) return;
+    if (!syncHistory.account?.needsLogin) return;
+    notice("学校登录状态可能已过期，下次刷新会自动重登", 5000);
+  } catch (error) {}
+});
 
 (() => {
   const LONG_PRESS = 450;
