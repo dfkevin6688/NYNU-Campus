@@ -1,19 +1,27 @@
 async function readAcademicData(kind, timetable, expectedAccount = "") {
   const directAcademic = ["http://nysyjw.nynu.edu.cn", "https://nysyjw.nynu.edu.cn"].includes(location.origin);
   const portal = directAcademic ? location.origin : "https://vpn.nynu.edu.cn";
-  const clean = (value) => value.normalize("NFKC").replace(/\s+/g, "");
-  const text = (node) => node?.textContent.trim() || "";
-  const termPattern = /(\d{4})\s*[-–—]\s*(\d{4})\s*学年\s*第\s*([一二12])\s*学期/;
-  const termKey = (value) => {
-    const match = value.match(termPattern);
-    return match && Number(match[2]) === Number(match[1]) + 1
-      ? match[1] + "-" + ("一1".includes(match[3]) ? "1" : "2") : "";
-  };
-  const course = (value) => {
-    const match = value.match(/^\s*[\[［]([a-z\d]+)[\]］]\s*(.+)$/i);
-    if (!match) throw new Error("教务课程缺少代码或名称");
-    return {code: match[1].toLowerCase(), name: match[2].trim()};
-  };
+  // 解析规则集中在 parsers.js，本文件只负责找到页面、等它加载完。
+  // 调试包才带：把解析过的原始页面一并回传，Java 侧写到 files/fixtures/ 供单测抓样本。
+  let fixtureHtml = "";
+  function capture(doc) {
+    if (!window.__nynuDebug || !doc || !doc.documentElement) return;
+    try {
+      // 培养方案会连开理论课与实践环节两页，只留真正带数据行的那一份。
+      const table = doc.querySelector("table#keywords");
+      if (table && table.rows.length < 2 && fixtureHtml) return;
+      fixtureHtml = doc.documentElement.outerHTML.slice(0, 400000);
+    } catch {}
+  }
+  function fixtureOut(kind, override) {
+    const html = override || fixtureHtml;
+    return window.__nynuDebug && html ? {fixture: String(kind) + "\n" + html} : {};
+  }
+
+  const P = typeof NYNUParsers === "undefined" ? null : NYNUParsers;
+  if (!P) return {code:"upstream", error:"解析模块未加载，请更新应用"};
+  const {clean, text, termKey, columns, bodyText, fieldValue, curriculumRows, availableClassrooms, classroomPeriods} = P;
+  const course = P.courseLabel;
   function frames(win) {
     try {
       if (win.location.origin !== portal) return [];
@@ -38,12 +46,6 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     return waitFor(() => frames(window).find(w => w.location.pathname.endsWith(path)),
       "教务平台未加载「" + label + "」");
   }
-  function columns(row, labels) {
-    const headers = [...row?.cells || []].map(cell => clean(text(cell)));
-    const indices = Object.fromEntries(Object.entries(labels).map(([key, label]) => [key, headers.indexOf(label)]));
-    return Object.values(indices).every(value => value >= 0) ? indices : null;
-  }
-
   function academicPrefix() {
     if (directAcademic) return "/nysfjw/";
     const jw = frames(window).find(w => { try { return w.document.querySelector(".left-menu .menu-item"); } catch { return false; } });
@@ -71,12 +73,6 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     try { html = new TextDecoder("gbk").decode(buffer); }
     catch { html = new TextDecoder("utf-8").decode(buffer); }
     return new DOMParser().parseFromString(html, "text/html");
-  }
-
-  function fieldValue(doc, label) {
-    const pattern = new RegExp(label + "\\s*[：:]\\s*([^\\s，,；;|]{1,40})");
-    const match = (doc.body ? doc.body.textContent : "").match(pattern);
-    return match ? match[1] : "";
   }
 
   async function readIdentityDirect(account) {
@@ -115,21 +111,6 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     return waitFor(() => frames(page).map(w => w.document.querySelector("table#keywords"))
       .find(t => t && t.rows.length >= (allowEmpty ? 1 : 2) && t.ownerDocument.readyState === "complete"),
       "培养方案未返回课程");
-  }
-  function curriculumRows(table, practice = false) {
-    const keys = columns(table.rows[0], {term:"学年学期", course:practice ? "环节" : "课程", credits:"学分", method:"考核方式"});
-    if (!keys) throw new Error("培养方案表头有变化");
-    const header = [...table.rows[0].cells].map(cell => clean(text(cell)));
-    const categoryColumn = header.indexOf(practice ? "环节类别" : "课程类别"), hoursColumn = header.indexOf("总学时");
-    let term = "";
-    return [...table.rows].slice(1).flatMap(row => {
-      if (!/^tr\d+$/.test(row.id) && row.cells.length < 4) return [];
-      const value = key => text(row.cells[keys[key]]);
-      if (value("term")) term = termKey(value("term"));
-      if (!term || !value("course")) throw new Error("培养方案课程或学期缺失");
-      return [{term, ...course(value("course")), credits:value("credits"), method:clean(value("method")),
-        category:text(row.cells[categoryColumn]), hours:text(row.cells[hoursColumn])}];
-    });
   }
   async function readPlan(currentTerm) {
     const page = await openMenu("培养方案", "/student/pyfa.llkc.html");
@@ -205,6 +186,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const direct = snapshot && curriculumPayload(button.form, practice, account);
     if (direct) {
       const reply = await academicPage(direct.path, direct.body);
+      capture(reply);
       if (!reply) throw new Error("学校尚未返回培养方案，请稍后重试");
       const table = reply.querySelector("#keywords");
       if (table?.rows.length === snapshot.rows.length) {
@@ -263,54 +245,6 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     } else seniorIssue = "暂无法确认同专业大四年级";
     return {curriculum:{year:own.year, major:own.major, courses, practiceIssue, seniorYear, senior, reference, seniorIssue}};
   }
-  function bodyText(doc) {
-    try { return doc.body.innerText || doc.body.textContent || ""; }
-    catch { return ""; }
-  }
-
-  function parseReport(doc, account) {
-    const body = bodyText(doc);
-    if (body.includes("没有检索到记录")) return [];
-    const owner = body.match(/学号[：:]\s*([\da-z-]+)/i);
-    if (!owner || owner[1] !== account) throw new Error("成绩单学号与当前教务账号不一致");
-    const pagination = [...body.matchAll(/第\s*(\d+)\s*页\s*共\s*(\d+)\s*页/g)];
-    if (!pagination.length || pagination.length !== Number(pagination[0][2]) ||
-        pagination.some((match, i) => +match[1] !== i + 1 || +match[2] !== pagination.length)) {
-      throw new Error("教务成绩单未返回全部页面");
-    }
-    const labels = {course:"课程/环节", credits:"学分", category:"类别", enrollment:"修读性质",
-      method:"考核方式", grade:"成绩", earned:"获得学分", points:"绩点", creditPoints:"学分绩点", notes:"备注"};
-    const pages = doc.querySelectorAll("body > .framework");
-    if (pages.length !== pagination.length) throw new Error("教务成绩单页面数量不一致");
-    const items = [];
-    let term = "";
-    for (const page of pages) {
-      const before = items.length;
-      let summary = false;
-      for (const table of page.querySelectorAll("table")) {
-        const first = table.rows[0];
-        const heading = first?.cells.length === 1 ? text(first.cells[0]).match(/^学年学期[：:]\s*(.+)$/) : null;
-        if (heading) term = termKey(heading[1]);
-        const headers = [...first?.cells || []].map(cell => clean(text(cell)));
-        if (headers.includes("修读课程环节数")) summary = true;
-        if (!headers.includes(labels.course) && !headers.includes(labels.grade)) continue;
-        const keys = columns(first, labels);
-        if (!keys) throw new Error("教务成绩单表头有变化");
-        if (!term) throw new Error("成绩单课程缺少学期");
-        for (const row of [...table.rows].slice(1)) {
-          if (columns(row, labels)) continue;
-          const values = Object.fromEntries(Object.entries(keys).map(([key, index]) => [key, text(row.cells[index])]));
-          if (!values.course || row.cells.length !== first.cells.length)
-            throw new Error("成绩单含有不完整的课程记录");
-          const {course: printedCourse, ...rest} = values;
-          items.push({term, ...course(printedCourse), ...rest});
-        }
-      }
-      if (!summary && items.length === before) throw new Error("成绩单有页面缺少课程记录");
-    }
-    if (!items.length) throw new Error("成绩单未返回可读取的课程");
-    return items;
-  }
   async function readGrades(account) {
     const page = await openMenu("学业成绩", "/student/xscj.stuckcj.jsp");
     const options = {sjxz1:true, zxC:true, yxcj:true, xwtg:false, fxC:false, wzC:false};
@@ -332,8 +266,9 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       return frame && frame !== before && frame.readyState === "complete" &&
         frame.location.pathname.endsWith("/student/xscj.stuckcj_data.jsp") && frame;
     }, "教务成绩单未加载完成", 20000);
+    capture(result);
     const admission = bodyText(result).match(/入学(?:日期|时间|年份|学年)\s*[：:]\s*(\d{4})/);
-    return {grades: parseReport(result, account), ...(admission ? {admissionYear: +admission[1]} : {})};
+    return {grades: P.gradeReport(result, account), ...(admission ? {admissionYear: +admission[1]} : {})};
   }
 
   function classroomTerm(query) {
@@ -379,6 +314,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       hidselZ:"1", txtXJXL:"1-2", chkBHSZWLYDJS:"on", menucode_current:"SB11",
     });
     const doc = await academicPage("kbbp/dykb.fzcjcckkxjsi_data.jsp", payload);
+    capture(doc);
     if (!doc) throw new Error("学校尚未返回空教室查询结果");
     return availableClassrooms(doc);
   }
@@ -400,6 +336,7 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     });
     // The legacy form includes its hidden print-button value in GBK.
     const doc = await academicPage("kbbp/dykb.fjsickkxzcjc_data.jsp", payload + "&btnSave=%B4%F2%D3%A1");
+    capture(doc);
     if (!doc) throw new Error("学校尚未返回教室节次");
     return classroomPeriods(doc);
   }
@@ -563,56 +500,46 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     }
   }
 
-  function availableClassrooms(doc) {
-    const tables = [...doc.querySelectorAll("table")].filter(t => {
-      const cells = t.rows[0]?.cells;
-      return text(cells?.[0]) === "教室" && text(cells?.[1]) === "容量";
-    });
-    const reportText = bodyText(doc);
-    if (!tables.length && !/空闲教室一览表|无符合条件|没有.*空闲教室|无记录/.test(reportText)) {
-      throw new Error("学校返回的空教室列表格式有变化");
-    }
-    const rooms = new Map();
-    for (const table of tables) {
-      for (const row of [...table.rows].slice(1)) {
-        for (let i = 0; i + 1 < row.cells.length; i += 2) {
-          const name = text(row.cells[i]).replace(/^(\S+)\s+(?=\1)/, "").replace(/\s+/g, " ");
-          const capacity = text(row.cells[i + 1]);
-          if (name && name.length <= 100) rooms.set(name, {name, capacity});
-        }
-      }
-    }
-    const seatCount = room => /^\d+$/.test(room.capacity) ? Number(room.capacity) : -1;
-    const ranked = [...rooms.values()].sort((a, b) => seatCount(b) - seatCount(a));
-    return {available:ranked.slice(0, 1000), more:rooms.size > 1000};
-  }
-
-  function classroomPeriods(doc) {
-    const table = [...doc.querySelectorAll("table")].find(t => text(t.rows[0]).includes("空闲节次"));
-    if (!table) {
-      if (/无符合条件|无记录|未查到|没有检索到记录/.test(bodyText(doc))) return {schedule:[]};
-      throw new Error("学校返回的教室节次格式有变化");
-    }
-    const schedule = [];
-    for (const row of [...table.rows].slice(2)) {
-      const cells = [...row.cells];
-      if (cells.length !== 12 && cells.length !== 8) continue;
-      const period = text(cells.at(-8));
-      const unavailable = cells.slice(-7).map(c => c.style.backgroundColor === "red");
-      schedule.push({period, unavailable});
-    }
-    return {schedule};
-  }
-
   try {
     if (location.origin !== portal) return {code:"login_required", error:"请重新登录学校账号"};
-    const header = await waitFor(() => [...document.querySelectorAll("footer .header-user label, .header-user")]
-      .map(el => text(el).match(/^\[([\da-z-]+)\]\s*([^\r\n]*)/i)).find(Boolean),
-      "教务平台未显示当前学号");
-    const [, account, rawName] = header;
-    if (expectedAccount && expectedAccount.toLowerCase() !== account.toLowerCase())
+    // 页头的「[学号] 姓名」只在部分入口渲染：走 WebVPN 时顶层是门户壳，标签可能在帧里甚至没有。
+    // 依次看顶层文档和每个同源帧；都没有就先用调用方给的账号，让成绩单/课表自己核对学号。
+    const header = await waitFor(() => {
+      const scan = (win) => {
+        try {
+          const hit = [...win.document.querySelectorAll("footer .header-user label, .header-user")]
+            .map(el => text(el).match(/^\[([\da-z-]+)\]\s*([^\r\n]*)/i)).find(Boolean);
+          if (hit) return hit;
+          for (let i = 0; i < win.length; i++) {
+            const nested = scan(win.frames[i]);
+            if (nested) return nested;
+          }
+        } catch {}
+        return null;
+      };
+      return scan(window);
+    }, "", 6000).catch(() => null);
+    const [, headerAccount = "", rawName = ""] = header || [];
+    if (headerAccount && expectedAccount && headerAccount.toLowerCase() !== expectedAccount.toLowerCase())
       return {code:"login_required", error:"教务平台仍登录着另一学校账号"};
-    const schoolName = rawName.trim();
+    console.log("nynu-reader header=" + (header ? header[1] : "none") + " kind=" + kind);
+    if (!header) {
+      // 主判据：青果把登录页/过期提示渲染出来（label 为空本身不可靠，正常态未知）。
+      let expiredText = bodyText(document);
+      for (const win of frames(window)) {
+        try { expiredText += bodyText(win.document); } catch {}
+      }
+      if (/会话(?:已经)?过期|请重新登录|登录超时|未登录/.test(expiredText) ||
+          document.querySelector("input[type=password]")) {
+        console.log("nynu-reader expired: " + expiredText.replace(/\s+/g, " ").slice(0, 80));
+        return {code:"login_required", error:"教务会话已过期，请重新登录校园账号"};
+      }
+      console.log("nynu-reader no header, falling back to the saved account");
+    }
+    const account = headerAccount || expectedAccount || "";
+    if (!account) return {code:"login_required", error:"请重新登录校园账号"};
+    console.log("nynu-reader account=" + account + " name=" + (rawName || ""));
+    const schoolName = String(rawName).trim();
     const identity = {schoolAccount: account,
       schoolName: /^[\p{L}\p{M}][\p{L}\p{M} .·•’'-]{0,59}$/u.test(schoolName) ? schoolName : ""};
     if (kind === "identity-basic") return identity;
@@ -623,19 +550,21 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       } catch {}
       return identity;
     }
-    if (kind === "classroom") return {...identity, classroom:await readClassrooms(timetable)};
-    if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum(account)};
+    if (kind === "classroom") return {...identity, classroom:await readClassrooms(timetable), ...fixtureOut("classroom")};
+    if (kind === "curriculum") return {...identity, synced:Date.now(), ...await readCurriculum(account), ...fixtureOut("pyfa")};
     if (kind === "grades") {
       const currentTerm = termKey(document.body.innerText);
       const report = await readGrades(account);
-      return {...identity, currentTerm, synced: Date.now(), ...report};
+      console.log("nynu-reader grades=" + ((report.grades || []).length) + " term=" + currentTerm);
+      return {...identity, currentTerm, synced: Date.now(), ...report, ...fixtureOut("grades")};
     }
     const term = timetable.term;
     try {
-      return {...identity, assessment: {term, ...matchCourses(timetable, await readPlan(term))}};
+      return {...identity, assessment: {term, ...matchCourses(timetable, await readPlan(term))}, ...fixtureOut("timetable", window.__nynuTimetableHtml)};
     } catch (error) {
       return {...identity, assessmentError: error.message || "暂时无法读取培养方案"};
     }
+    console.log("nynu-reader error: " + (error && error.message));
   } catch (error) {
     return {code:"upstream", error: error.message || "暂时无法读取教务数据"};
   }

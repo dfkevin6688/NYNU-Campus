@@ -32,6 +32,10 @@ android {
             }
         }
     }
+    lint {
+        // 诊断包（-PnynuDebuggable=true）跳过 release lint：lintVital 在 debuggable 包上会崩。
+        checkReleaseBuilds providers.gradleProperty('nynuDebuggable').orElse('').get() != 'true'
+    }
     buildTypes {
         debug {
             // 测试包独立包名，可与正式版共存
@@ -41,6 +45,9 @@ android {
         if (releaseStore && releasePassword) {
             release {
                 signingConfig signingConfigs.release
+                // -PnynuDebuggable=true 出一版「同样签名、同包名、可调试」的正式包，
+                // 用来在真机上抓 WebView 的 CDP 现场；不带这个参数时构建结果不变。
+                if (providers.gradleProperty('nynuDebuggable').orElse('').get() == 'true') debuggable true
             }
         }
     }

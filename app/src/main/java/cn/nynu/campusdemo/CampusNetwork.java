@@ -136,13 +136,8 @@ final class CampusNetwork {
 
     private HttpsURLConnection open(String path) throws Exception {
         String prefix = origin.getPath().replaceFirst("/$", "");
-        HttpsURLConnection connection = (HttpsURLConnection) origin.resolve(prefix + path).toURL().openConnection();
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(20000);
-        connection.setInstanceFollowRedirects(false);
-        connection.setUseCaches(false);
-        connection.setRequestProperty("X-NYNU-Version", Integer.toString(versionCode(installed(0))));
-        return connection;
+        return (HttpsURLConnection) Http.open("GET", origin.resolve(prefix + path).toString(), 8000, 20000,
+                java.util.Map.of("X-NYNU-Version", Integer.toString(versionCode(installed(0)))));
     }
 
     private JSONObject fetch(String path, String post, boolean stats, int generation) throws Exception {
@@ -164,14 +159,9 @@ final class CampusNetwork {
             if (status == 404 && "/v1/update".equals(path)) return new JSONObject().put("published", false);
             if (status == 426) throw new UpgradeRequired();
             if (status / 100 != 2) throw new IllegalStateException();
-            try (InputStream in = connection.getInputStream(); ByteArrayOutputStream result = new ByteArrayOutputStream()) {
-                byte[] buffer = new byte[4096];
-                for (int n; (n = in.read(buffer)) != -1;) {
-                    if (result.size() + n > MAX_JSON) throw new IllegalStateException();
-                    result.write(buffer, 0, n);
-                }
-                return new JSONObject(result.toString("UTF-8"));
-            }
+            String body = Http.text(connection);
+            if (body.length() > MAX_JSON) throw new IllegalStateException();
+            return new JSONObject(body);
         } finally {
             if (stats) synchronized (statsLock) {
                 if (connection == statsConnection) statsConnection = null;

@@ -3,17 +3,24 @@
   if (location.origin !== "https://mfindnynu.libsp.cn") return {error:"origin"};
   const list = Array.isArray(ids) ? ids.filter(x => typeof x === "string" && x && x.length <= 128).slice(0, 20) : [];
   if (!list.length) return {error:"input"};
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  // 与借阅读取同理：WebView 里 fetch 会挂住，改 XHR。
+  const send = (path, body, headers) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", path, true);
+    xhr.timeout = 20000;
+    for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+    xhr.onload = () => resolve(xhr);
+    xhr.onerror = xhr.ontimeout = () => reject(Error("response"));
+    xhr.send(JSON.stringify(body));
+  });
   try {
     const call = async (path, body, group) => {
       const headers = {Accept:"application/json", "Content-Type":"application/json"};
       if (group) headers.groupcode = group;
-      const response = await fetch(path, {method:"POST", headers, body:JSON.stringify(body),
-        credentials:"same-origin", redirect:"error", cache:"no-store", signal:controller.signal});
-      if (response.status === 401 || response.status === 403) throw Error("login");
-      if (!response.ok) throw Error("response");
-      return response.json();
+      const xhr = await send(path, body, headers);
+      if (xhr.status === 401 || xhr.status === 403) throw Error("login");
+      if (xhr.status < 200 || xhr.status >= 300) throw Error("response");
+      return JSON.parse(xhr.responseText);
     };
     const config = await call("/find/homePage/getGroupCode", {mappingPath:""}, "");
     const group = String(config?.data?.groupCode || "");
@@ -39,5 +46,5 @@
     })};
   } catch (e) {
     return {error: e?.message === "login" ? "login" : "response"};
-  } finally { clearTimeout(timer); }
+  }
 })

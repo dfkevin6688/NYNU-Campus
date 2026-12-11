@@ -107,18 +107,16 @@ public final class LibraryLoginActivity extends Activity {
         String secureUrl = "https://" + CAS_RETURN + path;
         HttpsURLConnection connection = null;
         try {
-            connection = (HttpsURLConnection) new URL(secureUrl + (confirmLogin ? "?" + query : "")).openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setUseCaches(false);
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(5000);
-            android.webkit.CookieManager cookies = android.webkit.CookieManager.getInstance();
+            // 资源请求不能带会话 Cookie；只有确认登录那一次才带上并读 Set-Cookie。
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
             if (confirmLogin) {
-                String cookie = cookies.getCookie(secureUrl);
-                if (cookie != null) connection.setRequestProperty("Cookie", cookie);
-                connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+                String cookie = Http.cookiesFor(secureUrl);
+                if (cookie != null) headers.put("Cookie", cookie);
+                headers.put("Accept", "application/json");
+                headers.put("X-Requested-With", "XMLHttpRequest");
             }
+            connection = (HttpsURLConnection) Http.openPlain("GET",
+                    secureUrl + (confirmLogin ? "?" + query : ""), 5000, 5000, headers);
             if (connection.getResponseCode() != 200) return blockedResource();
             String type = connection.getContentType();
             if (!confirmLogin && (type == null || !type.toLowerCase(java.util.Locale.ROOT).contains("javascript"))) {
@@ -134,7 +132,9 @@ public final class LibraryLoginActivity extends Activity {
                 if (confirmLogin) {
                     for (java.util.Map.Entry<String, java.util.List<String>> header : connection.getHeaderFields().entrySet()) {
                         if ("Set-Cookie".equalsIgnoreCase(header.getKey())) {
-                            for (String value : header.getValue()) cookies.setCookie(secureUrl, value, null);
+                            for (String value : header.getValue()) {
+                                android.webkit.CookieManager.getInstance().setCookie(secureUrl, value, null);
+                            }
                         }
                     }
                 }

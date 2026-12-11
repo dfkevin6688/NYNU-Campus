@@ -62,30 +62,21 @@ final class IlifeApi {
                 sep = '&';
             }
         }
-        HttpURLConnection c = (HttpURLConnection) new URL(url.toString()).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("user-agent", UA);
-        c.setRequestProperty("VersionCode", VERSION);
-        c.setRequestProperty("ApplicationType", "1,1");
-        c.setRequestProperty("Accept", "application/json");
-        c.setRequestProperty("Accept-Language", "zh-Hans-CN;q=1");
-        if (token != null && !token.isEmpty()) c.setRequestProperty("Authorization", token);
-        return c;
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        headers.put("user-agent", UA);
+        headers.put("VersionCode", VERSION);
+        headers.put("ApplicationType", "1,1");
+        headers.put("Accept", "application/json");
+        headers.put("Accept-Language", "zh-Hans-CN;q=1");
+        if (token != null && !token.isEmpty()) headers.put("Authorization", token);
+        return Http.open("GET", url.toString(), 15000, 20000, headers);
     }
 
     private static JSONObject read(HttpURLConnection c) throws Exception {
         int code = c.getResponseCode();
         long date = c.getDate();
         if (date > 0) serverOffsetMillis = date - System.currentTimeMillis();
-        InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
-        if (in == null) throw new java.io.IOException("empty");
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = in.read(buf)) != -1) bytes.write(buf, 0, n);
-        in.close();
-        String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+        String text = Http.text(c);
         if (text.length() > 200_000) throw new java.io.IOException("too large");
         return new JSONObject(text);
     }

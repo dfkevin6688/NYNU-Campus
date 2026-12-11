@@ -71,6 +71,20 @@
   const catPageCache = new Map();
   const preloadedCatImages = new Set();
   function clearCatPageCache() { catPageCache.clear(); }
+  // 本地缓存命中就用 file://，没命中先走网络，原生那边同时把它存下来。
+  function catLocal(url) {
+    if (!url || !window.CampusAccount?.catCachePath) return "";
+    if (!url.startsWith("http")) return "";
+    try { return window.CampusAccount.catCachePath(url) || ""; } catch { return ""; }
+  }
+
+  function cacheCovers(urls) {
+    if (!window.CampusAccount?.catCachePrefetch) return;
+    const remote = [...new Set(urls)].filter(url => typeof url === "string" && url.startsWith("http"));
+    if (!remote.length) return;
+    try { window.CampusAccount.catCachePrefetch(JSON.stringify(remote)); } catch { }
+  }
+
   function catCover(cat) {
     const remote = cat.serverCover || "";
     // The catalog uses /covers/ for a deliberate cover and /view/ for a gallery fallback.
@@ -552,8 +566,13 @@
 
   function photo(cat, className) {
     const source = catCover(cat);
-    if (source) return '<img class="' + className + '" src="' + esc(source) + '" alt="' +
-      esc(cat.name) + '" loading="' + (className === "cat-thumb" ? "eager" : "lazy") + '" decoding="async">';
+    if (source) {
+      const local = catLocal(source);
+      const eager = className !== "cat-thumb";
+      if (!local) cacheCovers([source]);
+      return '<img class="' + className + '" src="' + esc(local || source) + '" alt="' +
+        esc(cat.name) + '" loading="' + (eager ? "eager" : "lazy") + '" decoding="async">';
+    }
     return '<div class="' + className + ' cat-letter">' + icon("cats") + "</div>";
   }
 

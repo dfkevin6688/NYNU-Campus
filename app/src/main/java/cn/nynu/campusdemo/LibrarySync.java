@@ -1,17 +1,13 @@
 package cn.nynu.campusdemo;
 
-import android.os.Handler;
-import android.os.Looper;
+import android.net.Uri;
 import android.os.SystemClock;
-import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import org.json.JSONObject;
 
@@ -21,8 +17,10 @@ import org.json.JSONObject;
  * 点「手动同步」后整个过程都在页面内完成：命中未登录时，自动用本机保存的校园账号
  * 过一遍统一认证，再回到图书馆读借阅或提交续借，不弹任何登录页面。
  * 只有自动登录失败时才会向界面回一个错误，由用户重试。
+ *
+ * WebView 的建立、脚本注入和销毁都在 {@link WebViewSyncBase}。
  */
-final class LibrarySync {
+final class LibrarySync extends WebViewSyncBase {
     private static final String ORIGIN = "https://mfindnynu.libsp.cn";
     private static final String ENTRY = ORIGIN + "/#/Home";
     private static final String CAS = "authserver.nynu.edu.cn";
@@ -36,22 +34,13 @@ final class LibrarySync {
         try { return java.net.URLEncoder.encode(value, "UTF-8"); }
         catch (Exception ignored) { return value; }
     }
-    private static final String UA = "Mozilla/5.0 (Linux; Android 13; Pixel 6) "
-            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-    private static final String DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) "
-            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     private static final long LIMIT = 60_000;
     private static final int MAX_RESULT = 40_000;
-    private final MainActivity host;
-    private final FrameLayout root;
     private final String requestId;
     private final String ids;
     private final boolean renew;
-    private final Handler handler = new Handler(Looper.getMainLooper());
     private final String reader;
     private final String librarySubmit;
-    private WebView web;
-    private int generation;
     private boolean injected;
     private boolean loginAttempted;
     private boolean submitting;
@@ -61,41 +50,20 @@ final class LibrarySync {
     private int ssoTries;
     private long deadline;
     private long loginDeadline;
+    private String pendingAccount, pendingPassword;
 
     LibrarySync(MainActivity host, FrameLayout root, String requestId, String ids, boolean renew) throws Exception {
-        this.host = host;
-        this.root = root;
+        super(host, root);
         this.requestId = requestId;
         this.ids = ids == null ? "" : ids;
         this.renew = renew;
-        this.reader = asset(renew ? "library-renew-reader.js" : "library-loan-reader.js");
+        this.reader = script(renew ? "library-renew-reader.js" : "library-loan-reader.js");
         this.librarySubmit = asset("library-submit.js");
     }
 
-    private String asset(String name) throws Exception {
-        try (BufferedReader in = new BufferedReader(
-                new InputStreamReader(host.getAssets().open(name), StandardCharsets.UTF_8))) {
-            StringBuilder text = new StringBuilder();
-            String line;
-            while ((line = in.readLine()) != null) text.append(line).append('\n');
-            return text.toString();
-        }
-    }
-
     void start() {
-        web = new WebView(host);
-        web.setAlpha(0);
-        web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        web.setFocusable(false);
-        web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnabled(true);
-        web.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK);
-        web.getSettings().setAllowFileAccess(false);
-        web.getSettings().setAllowContentAccess(false);
-        web.getSettings().setSavePassword(false);
-        web.getSettings().setSaveFormData(false);
-        web.getSettings().setUserAgentString(UA);
-        root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
+        AccountSync.debug("library start renew=" + renew);
+        web = createWebView(MOBILE_UA);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String scheme = request.getUrl().getScheme();
@@ -107,46 +75,48 @@ final class LibrarySync {
                 if ("http".equalsIgnoreCase(scheme) && CAS_RETURN.equalsIgnoreCase(site)
                         && CAS_PATH.equals(request.getUrl().getEncodedPath()))
                     return false;
-                if (request.isForMainFrame()) handler.post(() -> finish("blocked"));
+                if (request.isForMainFrame()) callbacks.post(() -> finish("blocked"));
                 return true;
             }
 
             @Override public void onPageFinished(WebView view, String url) {
                 if (web != view || url == null) return;
-                String site = android.net.Uri.parse(url).getHost();
+                String site = Uri.parse(url).getHost();
+                AccountSync.debug("library page " + url);
                 if ("mfindnynu.libsp.cn".equalsIgnoreCase(site)) {
                     injected = false;
                     schedule(250);
                 } else if (CAS.equalsIgnoreCase(site)) {
                     if (!submitted) submitCredentials();
                 } else if (CAS_RETURN.equalsIgnoreCase(site)) {
-                    if (CAS_PATH.equals(android.net.Uri.parse(url).getEncodedPath())) completeSso();
+                    if (CAS_PATH.equals(Uri.parse(url).getEncodedPath())) completeSso();
                     else schedule(600);
                 } else {
                     schedule(600);
                 }
             }
 
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
-                if (request.isForMainFrame()) handler.post(() -> finish("network"));
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) callbacks.post(() -> finish("network"));
             }
         });
+        attach(web);
         deadline = SystemClock.elapsedRealtime() + LIMIT;
         web.loadUrl(ENTRY);
-        handler.postDelayed(watchdog, 1000);
+        callbacks.postDelayed(watchdog, 1000);
     }
 
     private final Runnable watchdog = new Runnable() {
         public void run() {
             if (web == null) return;
             if (SystemClock.elapsedRealtime() > deadline) { finish("timeout"); return; }
-            handler.postDelayed(this, 800);
+            callbacks.postDelayed(this, 800);
         }
     };
 
     private void schedule(long delay) {
-        handler.removeCallbacks(poll);
-        handler.postDelayed(poll, delay);
+        callbacks.removeCallbacks(poll);
+        callbacks.postDelayed(poll, delay);
     }
 
     private final Runnable poll = this::read;
@@ -155,13 +125,14 @@ final class LibrarySync {
         if (web == null) return;
         String url = web.getUrl();
         if (url == null) { schedule(300); return; }
-        String site = android.net.Uri.parse(url).getHost();
+        String site = Uri.parse(url).getHost();
         if (!"mfindnynu.libsp.cn".equalsIgnoreCase(site)) {
             if (loginAttempted && SystemClock.elapsedRealtime() > loginDeadline) { finish("login"); return; }
             schedule(400); return;
         }
         if (!injected) {
             injected = true;
+            AccountSync.debug("library inject reader (len=" + reader.length() + ")");
             String call = renew ? "(" + reader.trim() + ")(" + ids + ")" : reader.trim();
             web.evaluateJavascript("window.__nynuLib=null;" + call
                     + ".then(v=>{window.__nynuLib=v})"
@@ -171,10 +142,17 @@ final class LibrarySync {
         }
         web.evaluateJavascript("window.__nynuLib || null", value -> {
             if (web == null) return;
-            if ("null".equals(value)) { schedule(300); return; }
+            if ("null".equals(value)) {
+                final WebView probe = web;
+                probe.evaluateJavascript("String(window.__nynuLibStage || 'none')",
+                        stage -> AccountSync.debug("library stage " + stage));
+                schedule(300);
+                return;
+            }
             if (value == null || value.length() > MAX_RESULT) { finish("response"); return; }
             try {
                 JSONObject data = new JSONObject(value);
+                AccountSync.debug("library result " + value.substring(0, Math.min(120, value.length())));
                 if (data.has("error")) {
                     if ("login".equals(data.optString("error"))) startLogin();
                     else finish(data.optString("error"));
@@ -205,11 +183,9 @@ final class LibrarySync {
         web.getSettings().setUserAgentString(DESKTOP_UA);
         loginDeadline = SystemClock.elapsedRealtime() + 45_000;
         web.loadUrl(CAS_LOGIN);        // submitCredentials 在 CAS 页面加载完成后读取这两个值
-        this.pendingAccount = account;
-        this.pendingPassword = password;
+        pendingAccount = account;
+        pendingPassword = password;
     }
-
-    private String pendingAccount, pendingPassword;
 
     /** evaluateJavascript can return a JSON object or a quoted JSON string. */
     private static JSONObject parseObject(String value) {
@@ -244,7 +220,7 @@ final class LibrarySync {
                     return;
                 }
                 if (("form".equals(error) || "origin".equals(error)) && submitTries++ < 3) {
-                    handler.postDelayed(this::submitCredentials, 500);
+                    callbacks.postDelayed(this::submitCredentials, 500);
                     return;
                 }
                 pendingAccount = pendingPassword = null;
@@ -275,39 +251,33 @@ final class LibrarySync {
                 String enc = data.optString("enc");
                 if (!ticketData.isEmpty() && !time.isEmpty() && !enc.isEmpty()) {
                     web.loadUrl("https://mfindnynu.libsp.cn/find/sso/login/nynu/1?data="
-                            + android.net.Uri.encode(ticketData) + "&time=" + android.net.Uri.encode(time)
-                            + "&enc=" + android.net.Uri.encode(enc));
+                            + Uri.encode(ticketData) + "&time=" + Uri.encode(time)
+                            + "&enc=" + Uri.encode(enc));
                     return;
                 }
             } catch (Exception ignored) { }
-            if (ssoTries++ < 10) handler.postDelayed(this::completeSso, 350);
+            if (ssoTries++ < 10) callbacks.postDelayed(this::completeSso, 350);
             else finish("login");
         });
     }
 
     private void finish(String issue) {
         if (web == null) return;
+        AccountSync.debug("library finish issue=" + issue);
         close();
         host.librarySilentResult(requestId, renew, null, issue);
     }
 
     private void finish(JSONObject data) {
         if (web == null) return;
-        try { android.webkit.CookieManager.getInstance().flush(); } catch (Exception ignored) { }
+        AccountSync.debug("library finish ok bytes=" + data.toString().length());
+        try { CookieManager.getInstance().flush(); } catch (Exception ignored) { }
         close();
         host.librarySilentResult(requestId, renew, data, "");
     }
 
-    void close() {
-        generation++;
+    @Override protected void onClosed() {
         completingSso = false;
-        handler.removeCallbacksAndMessages(null);
-        if (web != null) {
-            WebView old = web;
-            web = null;
-            root.removeView(old);
-            old.stopLoading();
-            old.destroy();
-        }
+        injected = false;
     }
 }

@@ -71,32 +71,21 @@ final class LibraryApi {
     }
 
     private HttpsURLConnection open(String path, String group) throws IOException {
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(ORIGIN + path).openConnection();
-        connection.setConnectTimeout(8000);
-        connection.setReadTimeout(15000);
-        connection.setUseCaches(false);
-        connection.setRequestProperty("Accept", "application/json, text/plain, */*");
-        connection.setRequestProperty("User-Agent", UA);
-        connection.setRequestProperty("Origin", ORIGIN);
-        connection.setRequestProperty("Referer", ORIGIN + "/");
-        if (group != null && !group.isEmpty()) connection.setRequestProperty("groupcode", group);
-        return connection;
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        headers.put("Accept", "application/json, text/plain, */*");
+        headers.put("User-Agent", UA);
+        headers.put("Origin", ORIGIN);
+        headers.put("Referer", ORIGIN + "/");
+        if (group != null && !group.isEmpty()) headers.put("groupcode", group);
+        return (HttpsURLConnection) Http.open("GET", ORIGIN + path, 8000, 15000, headers);
     }
 
     private JSONObject read(HttpsURLConnection connection) throws Exception {
         try {
             if (connection.getResponseCode() != 200) throw new IOException("http " + connection.getResponseCode());
-            try (InputStream in = connection.getInputStream();
-                 ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
-                byte[] chunk = new byte[8192];
-                for (int n; (n = in.read(chunk)) != -1; ) {
-                    if (buffer.size() + n > MAX_BYTES) throw new IOException("response too large");
-                    buffer.write(chunk, 0, n);
-                }
-                JSONObject reply = new JSONObject(buffer.toString("UTF-8"));
-                if (!reply.optBoolean("success")) throw new IOException("api rejected the request");
-                return reply;
-            }
+            JSONObject reply = new JSONObject(Http.text(connection));
+            if (!reply.optBoolean("success")) throw new IOException("api rejected the request");
+            return reply;
         } finally {
             connection.disconnect();
         }
@@ -109,6 +98,19 @@ final class LibraryApi {
     }
 
     private JSONObject post(String path, JSONObject body, String group) throws Exception {
+        String url = ORIGIN + path;
+        // 只读的 POST（取 groupCode、借阅列表）允许一次网络重试；续借这类写操作不重试。
+        if (Http.retryablePost(url)) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+            headers.put("Accept", "application/json, text/plain, */*");
+            headers.put("User-Agent", UA);
+            headers.put("Origin", ORIGIN);
+            headers.put("Referer", ORIGIN + "/");
+            if (group != null && !group.isEmpty()) headers.put("groupcode", group);
+            JSONObject reply = new JSONObject(Http.postText(url, body.toString(), headers));
+            if (!reply.optBoolean("success")) throw new IOException("api rejected the request");
+            return reply;
+        }
         HttpsURLConnection connection = open(path, group);
         try {
             connection.setRequestMethod("POST");

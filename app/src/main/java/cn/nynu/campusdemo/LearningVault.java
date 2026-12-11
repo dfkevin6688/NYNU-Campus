@@ -61,6 +61,17 @@ final class LearningVault {
             return (status() & 1) != 0 && (auto.isFile() || auto.createNewFile());
         } catch (Exception ignored) { return false; }
     }
+    /** 密码失效时只清掉密文，保留「记住密码」的意图，等用户重新输入后自动再存。 */
+    synchronized boolean forgetPassword() {
+        try {
+            setAuto(false);
+            if (credentials.getBaseFile().exists()) credentials.delete();
+            // 留一个 remember 标记：状态从 7 掉到 4 =「密码待重输」，而不是 0 =「用户关了保存」。
+            if (!remember.isFile()) remember.createNewFile();
+            return !credentials.getBaseFile().exists();
+        } catch (Exception ignored) { return false; }
+    }
+
     synchronized boolean forget() {
         boolean revoked = false;
         try { keyStore().deleteEntry(keyAlias); revoked = true; } catch (Exception ignored) {}

@@ -1,4 +1,6 @@
 (async function readAcademicTimetable() {
+  const P = typeof NYNUParsers === "undefined" ? null : NYNUParsers;
+  if (!P) return {code: "upstream", error: "解析模块未加载，请更新应用"};
   const origin = ["http://nysyjw.nynu.edu.cn", "https://nysyjw.nynu.edu.cn"].includes(location.origin)
     ? location.origin : "https://vpn.nynu.edu.cn";
   function fail(code, message) {
@@ -15,35 +17,6 @@
       } catch {}
     }
     return null;
-  }
-  function parseTime(value) {
-    const text = value.normalize("NFKC").replace(/\s+/g, "");
-    const m = text.match(
-      /^\[([^\]]+)周\](?:\(([单双奇偶])\))?(?:星期|周)?([一二三四五六日天])\[(\d+)(?:[-–~至](\d+))?节\]$/,
-    );
-    if (!m) fail("invalid_data", "暂时无法识别教务平台返回的上课时间");
-    const weeks = new Set();
-    for (const part of m[1].split(/[,、]/)) {
-      const range = part.match(/^(\d+)(?:[-~–至](\d+))?$/);
-      if (!range) fail("invalid_data", "教务平台的周次格式无法识别");
-      const lo = +range[1],
-        hi = +(range[2] || range[1]);
-      if (lo < 1 || hi > 24 || hi < lo)
-        fail("invalid_data", "教学周超出支持范围");
-      for (let w = lo; w <= hi; w++)
-        if (!m[2] || w % 2 === ("单奇".includes(m[2]) ? 1 : 0)) weeks.add(w);
-    }
-    const start = +m[4],
-      end = +(m[5] || m[4]);
-    if (!weeks.size || start < 1 || end > schoolSlots.length || end < start)
-      fail("invalid_data", "课程的周次或节次不完整");
-    return {
-      day: m[3] === "天" ? 7 : "一二三四五六日".indexOf(m[3]) + 1,
-      start,
-      length: end - start + 1,
-      rule: m[1] + "周" + (m[2] ? "(" + m[2] + ")" : ""),
-      weeks: [...weeks].sort((a, b) => a - b),
-    };
   }
   try {
     if (location.origin !== origin) fail("login_required", "请先登录南阳师范 VPN");
@@ -111,6 +84,7 @@
     const heading = doc.querySelector("table tr")?.textContent || "";
     if (!heading.includes(term.text.trim()) || !heading.includes("教学安排表"))
       fail("invalid_data", "教务平台返回的页面与所选学期不一致");
+    if (window.__nynuDebug) { try { window.__nynuTimetableHtml = html.slice(0, 400000); } catch {} }
     const courses = new Map();
     // The timetable repeats a lesson's full detail under every occupied cell.
     const cells = doc.querySelectorAll(".weeklesson[id^=weekly]");
@@ -129,7 +103,7 @@
           ...(record.code ? {code: record.code} : {}),
           room: record.room || "",
           teacher: record.teacher || "",
-          ...parseTime(record.time),
+          ...P.lessonTime(record.time, schoolSlots.length),
         };
         if (
           course.day !== +at[1] ||

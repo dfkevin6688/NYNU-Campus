@@ -92,10 +92,16 @@ public class MainActivity extends Activity {
         origin.evaluateJavascript("window.libraryPersonalResult?.(" + JSONObject.quote(id) + "," + response + ")", null);
     }
     private LearningVault learningVault, schoolVault, ilifeVault, ujingVault;
+    private java.util.concurrent.ExecutorService catCachePool;
     private android.webkit.ValueCallback<android.net.Uri[]> filePicker;
     private static final int FILE_PICKER = 77;
     LearningVault learningVault() { return learningVault; }
     LearningVault schoolVault() { return schoolVault; }
+
+    /** 只有确认密码失效时才清掉密文，返回是否真的清掉了（用于判断该不该提示用户重输）。 */
+    boolean clearSchoolPassword() {
+        return schoolVault != null && schoolVault.forgetPassword();
+    }
     LearningVault ilifeVault() { return ilifeVault; }
     LearningVault ujingVault() { return ujingVault; }
     private boolean clearingSession;
@@ -463,9 +469,120 @@ public class MainActivity extends Activity {
             if ("school".equals(provider)) return schoolVault != null && schoolVault.enableRemember();
             return false;
         }
+        @JavascriptInterface public boolean forgetSchoolPassword() {
+            return mainBridge == this && schoolVault != null && schoolVault.forgetPassword();
+        }
+        @JavascriptInterface public boolean forgetLearningPassword() {
+            return mainBridge == this && learningVault != null && learningVault.forgetPassword();
+        }
         @JavascriptInterface public boolean forgetSchoolCredentials() {
             return mainBridge == this && schoolVault != null && schoolVault.forget();
         }
+        /**
+         * 仅调试包可用：把读者解析过的原始页面落到 files/fixtures/，供 tests/fixtures 抓样本。
+         * 正式包（非 debuggable）直接忽略，不落任何文件。
+         */
+        /** 猫咪封面本地缓存：命中返回 file:// 路径，未命中返回空串。 */
+        @JavascriptInterface public String catCachePath(String url) {
+            if (mainBridge != this || url == null || url.isEmpty()) return "";
+            try {
+                java.io.File file = catCacheFile(url);
+                if (file != null && file.isFile() && file.length() > 0) {
+                    return android.net.Uri.fromFile(file).toString();
+                }
+            } catch (Exception ignored) { }
+            return "";
+        }
+
+        /** 后台把还没缓存的封面拉下来，下次进猫咪页就不用再走网络。 */
+        @JavascriptInterface public void catCachePrefetch(String urlsJson) {
+            if (mainBridge != this || urlsJson == null || urlsJson.isEmpty()) return;
+            final java.util.List<String> urls = new java.util.ArrayList<>();
+            try {
+                org.json.JSONArray array = new org.json.JSONArray(urlsJson);
+                for (int i = 0; i < array.length() && i < 400; i++) {
+                    String url = array.optString(i, "");
+                    if (url.startsWith("http://") || url.startsWith("https://")) urls.add(url);
+                }
+            } catch (Exception ignored) { return; }
+            if (urls.isEmpty()) return;
+            final java.util.concurrent.ExecutorService pool = catCacheExecutor();
+            pool.execute(() -> {
+                for (String url : urls) {
+                    try {
+                        java.io.File target = catCacheFile(url);
+                        if (target == null || (target.isFile() && target.length() > 0)) continue;
+                        java.net.HttpURLConnection connection = Http.open("GET", url,
+                                8000, 15000, java.util.Map.of("Accept", "image/webp,image/*"));
+                        try {
+                            if (connection.getResponseCode() != 200) continue;
+                            java.io.File dir = target.getParentFile();
+                            if (dir != null && !dir.exists()) dir.mkdirs();
+                            java.io.File temp = new java.io.File(target.getPath() + ".part");
+                            try (java.io.InputStream in = connection.getInputStream();
+                                 java.io.OutputStream out = new java.io.FileOutputStream(temp)) {
+                                byte[] buffer = new byte[16384];
+                                long total = 0;
+                                for (int n; (n = in.read(buffer)) != -1; ) {
+                                    total += n;
+                                    if (total > 4_000_000L) throw new java.io.IOException("too large");
+                                    out.write(buffer, 0, n);
+                                }
+                            }
+                            if (!temp.renameTo(target)) temp.delete();
+                        } finally {
+                            connection.disconnect();
+                        }
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
+
+        private java.io.File catCacheFile(String url) {
+            try {
+                java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+                StringBuilder name = new StringBuilder();
+                for (byte b : digest.digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                    name.append(String.format("%02x", b));
+                }
+                java.io.File dir = new java.io.File(getFilesDir(), "cat-cache");
+                if (!dir.exists() && !dir.mkdirs()) return null;
+                return new java.io.File(dir, name + ".webp");
+            } catch (Exception error) {
+                return null;
+            }
+        }
+
+        private java.util.concurrent.ExecutorService catCacheExecutor() {
+            if (catCachePool == null) {
+                synchronized (this) {
+                    if (catCachePool == null) {
+                        catCachePool = java.util.concurrent.Executors.newFixedThreadPool(3);
+                    }
+                }
+            }
+            return catCachePool;
+        }
+
+        @JavascriptInterface public void saveFixture(String name, String html) {
+            if (mainBridge != this) return;
+            if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return;
+            if (name == null || !name.matches("[a-z0-9-]{1,40}")) return;
+            if (html == null || html.isEmpty() || html.length() > 4_000_000) return;
+            try {
+                java.io.File dir = new java.io.File(getFilesDir(), "fixtures");
+                if (!dir.exists() && !dir.mkdirs()) return;
+                java.io.File target = new java.io.File(dir, name + ".html");
+                try (java.io.Writer out = new java.io.OutputStreamWriter(
+                        new java.io.FileOutputStream(target), java.nio.charset.StandardCharsets.UTF_8)) {
+                    out.write(html);
+                }
+                android.util.Log.d("NYNU-SYNC", "fixture saved " + name + " " + html.length() + "B");
+            } catch (Exception error) {
+                android.util.Log.d("NYNU-SYNC", "fixture failed " + name + " " + error.getMessage());
+            }
+        }
+
         @JavascriptInterface public void reportError(String payload) {
             if (mainBridge != this) return;
             reportExecutor.execute(() -> {
@@ -482,17 +599,14 @@ public class MainActivity extends Activity {
                             getContentResolver(), android.provider.Settings.Secure.ANDROID_ID));
                     byte[] bytes = body.toString().getBytes("UTF-8");
                     if (bytes.length > 30000) return;
-                    java.net.HttpURLConnection connection =
-                            (java.net.HttpURLConnection) new java.net.URL(origin + "/v1/error-report").openConnection();
-                    connection.setConnectTimeout(8000);
-                    connection.setReadTimeout(12000);
-                    connection.setRequestMethod("POST");
-                    connection.setDoOutput(true);
-                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                    connection.setRequestProperty("X-NYNU-Version", String.valueOf(code));
-                    connection.getOutputStream().write(bytes);
-                    connection.getResponseCode();
-                    connection.disconnect();
+                    java.net.HttpURLConnection connection = Http.open("POST", origin + "/v1/error-report",
+                            8000, 12000, java.util.Map.of("X-NYNU-Version", String.valueOf(code)));
+                    try {
+                        Http.writeJson(connection, body.toString());
+                        connection.getResponseCode();
+                    } finally {
+                        connection.disconnect();
+                    }
                 } catch (Exception ignored) {
                 }
             });
@@ -1225,9 +1339,16 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void logout(String scope) {
             runOnUiThread(() -> {
-                if (!(screen != null && "file:///android_asset/index.html".equals(screen.getUrl())) || sync != null || clearingSession) return;
+                if (!(screen != null && "file:///android_asset/index.html".equals(screen.getUrl())) || clearingSession) return;
                 if (!"all".equals(scope) && !"school".equals(scope)) return;
+                if (sync != null) {
+                    // 卡住的同步会一直占着 sync，退出登录原来直接 return，看起来就是「点了没反应」。
+                    AccountSync.debug("logout cancels running sync " + sync.kind());
+                    sync.close();
+                    sync = null;
+                }
                 clearingSession = true;
+                AccountSync.debug("logout start scope=" + scope);
                 CookieManager cookies = CookieManager.getInstance();
                 Runnable complete = () -> {
                     cookies.flush();
@@ -1237,18 +1358,32 @@ public class MainActivity extends Activity {
                         screen.evaluateJavascript("window.accountResult({cleared:true},'',false)", null);
                     }
                 };
+                // 清理是一串 CookieManager 回调，任何一步不回话都会把 clearingSession 永久卡住：
+                // 调试包 6 秒还没收尾就记一条日志并强制解锁，正式包行为不变。
+                final Runnable forceDone = complete;
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                    if (!clearingSession) return;
+                    AccountSync.debug("logout watchdog: clearing still true after 6s, unlocking");
+                    clearingSession = false;
+                    forceDone.run();
+                }, 6000);
                 if (!schoolVault.forget()) {
                     clearingSession = false;
                     syncComplete(null, "未能删除本机保存的学校凭据，请重试", false);
                     return;
                 }
+                AccountSync.debug("vault forgotten, clearing cookies");
                 if ("all".equals(scope)) {
+                    AccountSync.debug("logout all: forgetting learning vault");
                     if (!learningVault.forget()) {
                         clearingSession = false;
                         syncComplete(null, "未能删除本机保存的学习通凭据，请重试", false);
                         return;
                     }
-                    cookies.removeAllCookies(ignored -> complete.run());
+                    cookies.removeAllCookies(ignored -> {
+                        AccountSync.debug("logout all: cookies removed");
+                        complete.run();
+                    });
                 }
                 else AccountSync.clearSchoolSession(() -> AccountSync.clearCampusSession(complete));
             });
@@ -1920,6 +2055,8 @@ public class MainActivity extends Activity {
         tempReportProbe();
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             WebView.setWebContentsDebuggingEnabled(true);
+            AccountSync.debugLogging = true;
+            android.util.Log.d("NYNU-SYNC", "debug logging on (debuggable build)");
         }
         applyBarTheme(getPreferences(MODE_PRIVATE).getBoolean("lightBars", true));
         network = new CampusNetwork(this);

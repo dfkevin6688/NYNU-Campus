@@ -37,8 +37,9 @@ public class PortalActivity extends Activity {
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         try {
-            enterAcademic = readAsset("academic-entry.js");
-            reader = "(async()=>{" + readAsset("calendar.js") + "\nreturn " + readAsset("portal-reader.js").trim() + "\n})()";
+            enterAcademic = WebViewSyncBase.readAsset(this, "academic-entry.js");
+            reader = "(async()=>{" + WebViewSyncBase.readAsset(this, "parsers.js") + "\n" + WebViewSyncBase.readAsset(this, "calendar.js")
+                    + "\nreturn " + WebViewSyncBase.readAsset(this, "portal-reader.js").trim() + "\n})()";
         } catch (Exception error) { finish(); return; }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -107,14 +108,7 @@ public class PortalActivity extends Activity {
         });
     }
 
-    private String readAsset(String name) throws java.io.IOException {
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(getAssets().open(name), StandardCharsets.UTF_8))) {
-            StringBuilder out = new StringBuilder();
-            String line;
-            while ((line = in.readLine()) != null) out.append(line).append('\n');
-            return out.toString();
-        }
-    }
+    
 
     private void importWeek() {
         if (fetching || isFinishing()) return;

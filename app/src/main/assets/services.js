@@ -381,11 +381,28 @@ function checkUpdateOnLaunch() {
     lastUpdateCheck = Date.now();
     updateCheck = callService("update").then(update => {
       if (update.required) showRequiredUpdate(update);
-      else document.getElementById("required-update").close();
+      else {
+        document.getElementById("required-update").close();
+        // OTA 自检：装了旧包也要能发现，每天最多提示一次（只提示，不挡使用）。
+        promptAvailableUpdate(update);
+      }
       return update;
     }).finally(() => { updateCheck = null; });
   }
   return updateCheck;
+}
+
+/** 有新版本但还没到强制更新时，一天提醒一次。 */
+function promptAvailableUpdate(update) {
+  if (!update || !update.available || update.required) return;
+  const key = "nynu-update-notified";
+  const today = typeof zhDate === "function" ? zhDate() : new Date().toISOString().slice(0, 10);
+  try {
+    if (localStorage.getItem(key) === today) return;
+    localStorage.setItem(key, today);
+  } catch { return; }
+  if (typeof notice !== "function") return;
+  notice("发现新版本 " + (update.versionName || "") + "，可在「我的 → 检查更新」安装", 4200);
 }
 
 function requireAppUpdate() {

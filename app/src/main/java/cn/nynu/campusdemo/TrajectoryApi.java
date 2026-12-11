@@ -46,37 +46,19 @@ final class TrajectoryApi {
     }
 
     private static String load(String account) throws Exception {
-        String cookie = CookieManager.getInstance().getCookie(ENDPOINT);
-        if (cookie == null || cookie.isEmpty()) return null;
+        if (Http.cookiesFor(ENDPOINT).isEmpty()) return null;
 
-        HttpURLConnection connection = (HttpURLConnection) new URL(ENDPOINT).openConnection();
-        connection.setRequestMethod("POST");
-        connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(5000);
-        connection.setReadTimeout(6000);
-        connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json;charset=UTF-8");
-        connection.setRequestProperty("Accept", "application/json, text/plain, */*");
-        connection.setRequestProperty("Cookie", cookie);
+        // 轨迹接口是只读的 EXEC 查询，网络抖动可以重试一次。
         String text;
         try {
-            try (OutputStream body = connection.getOutputStream()) {
-                body.write(BODY.getBytes(StandardCharsets.UTF_8));
-            }
-            if (connection.getResponseCode() != 200) return null;
-            try (InputStream stream = connection.getInputStream()) {
-                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-                byte[] chunk = new byte[8192];
-                int read;
-                while ((read = stream.read(chunk)) != -1) {
-                    if (buffer.size() + read > 1_048_576) return null;
-                    buffer.write(chunk, 0, read);
-                }
-                text = buffer.toString(StandardCharsets.UTF_8.name());
-            }
-        } finally {
-            connection.disconnect();
+            text = Http.postText(ENDPOINT, BODY,
+                    java.util.Map.of("Accept", "application/json, text/plain, */*"));
+        } catch (Http.HttpStatusException error) {
+            return null;
+        } catch (java.io.IOException error) {
+            return null;
         }
+        if (text.length() > 1_048_576) return null;
         JSONObject payload = new JSONObject(text);
         JSONObject data = payload.optJSONObject("data");
         JSONArray list = data == null ? null : data.optJSONArray("list");

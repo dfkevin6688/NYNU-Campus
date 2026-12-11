@@ -40,34 +40,27 @@ final class UjingApi {
                 sep = '&';
             }
         }
-        HttpURLConnection c = (HttpURLConnection) new URL(url.toString()).openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setInstanceFollowRedirects(false);
-        c.setRequestProperty("x-app-code", appCode);
-        c.setRequestProperty("x-app-version", appVersion);
-        c.setRequestProperty("Accept", "application/json");
-        if (token != null && !token.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + token);
-        return c;
+        java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        headers.put("x-app-code", appCode);
+        headers.put("x-app-version", appVersion);
+        headers.put("Accept", "application/json");
+        if (token != null && !token.isEmpty()) headers.put("Authorization", "Bearer " + token);
+        return Http.open("GET", url.toString(), 15000, 20000, headers);
     }
 
     private static JSONObject read(HttpURLConnection c) throws Exception {
         int code = c.getResponseCode();
         if (code == 401 || code >= 300 && code < 400) return new JSONObject().put("code", code);
-        try (InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream()) {
-            if (in == null) return new JSONObject().put("code", code >= 400 ? code : -999);
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                if (bytes.size() + n > 300_000) throw new IOException("U净响应过大");
-                bytes.write(buf, 0, n);
-            }
+        try {
+            String text = Http.text(c);
+            if (text.isEmpty()) return new JSONObject().put("code", code >= 400 ? code : -999);
             JSONObject result;
-            try { result = new JSONObject(new String(bytes.toByteArray(), StandardCharsets.UTF_8)); }
+            try { result = new JSONObject(text); }
             catch (JSONException e) { return new JSONObject().put("code", code >= 400 ? code : -999); }
             if (code >= 400 && (succeeded(result) || !result.has("code"))) result.put("code", code);
             return result;
+        } catch (IOException error) {
+            throw error;
         }
     }
 

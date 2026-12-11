@@ -1,0 +1,5382 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<link rel="stylesheet" href="/nysfjw/css/Form.css" type="text/css"/>
+
+<link rel="stylesheet" href="/nysfjw/themes/classical/css/blue/blue_DataTable.css" type="text/css"></link>
+
+<link rel="stylesheet" href="/nysfjw/custom/css/blue/KingoCommon.css" type="text/css"/>
+
+
+
+<script type="text/javascript" src="/nysfjw/custom/js/jquery.js"></script>	
+
+<script type="text/javascript" src="/nysfjw/custom/js/jkingo.noprint.js"></script>
+
+
+
+
+
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+
+<html>
+
+	<head>
+
+
+
+	<style type="text/css">
+
+		.kb-content {
+
+			width: 11%;
+
+			text-align: center;
+
+			background-color: #FFFFFF;
+
+			cursor: default;
+
+			border: 1px solid #DDD;
+
+		}
+
+		.kb_sdjc {
+
+			width: 7%;
+
+		}
+
+		
+
+		.have-content {
+
+			/**width: 11%; */
+
+			text-align: center;
+
+			background-color: #CDE298; /** #ABD3A1; */
+
+			cursor: pointer;
+
+			border: 1px solid #DDD;
+
+		}
+
+		
+
+		.weeklesson {
+
+			margin: 3px 5px;
+
+		}
+
+		
+
+		.weeklesson li {
+
+			/**float: left; */
+
+			list-style-type: none;
+
+			text-align: left;
+
+			height: 21px;
+
+			line-height: 21px;
+
+			width: 100%;
+
+			margin-left: 1px;
+
+			padding-left: 1px;
+
+			padding-top: 1px;
+
+		    white-space: nowrap;
+
+		    overflow: hidden;
+
+		    text-overflow: ellipsis;
+
+		}		
+
+		
+
+		.weeklesson ul {
+
+			margin-bottom: 10px;
+
+		}
+
+		
+
+		.weeklesson ul>li {
+
+			margin-bottom: 0px;
+
+		}
+
+		
+
+		.last_jcli {
+
+			margin-bottom: 10px!important;
+
+		}
+
+			
+
+		a {
+
+			text-decoration: none;
+
+		}		
+
+	</style>
+
+
+
+	<script type="text/javascript">
+
+
+
+		var userInfoDiv;
+
+
+
+		jQuery(document).ready(function(){
+
+			// 调整行高
+
+			resizeHeight();
+
+			// 
+
+			jQuery("#kbDiv").show();
+
+		})
+
+		
+
+		/**
+
+		* 依据Portlet的高度调整行高
+
+
+
+		*/
+
+		function resizeHeight() {
+
+			var maxHeight = document.body.clientHeight - 0 ;
+
+			var myTotalDivH = maxHeight / 2 - 10;
+
+			var trsize = jQuery(".mykb").size();
+
+			var avgHeight = Math.round(myTotalDivH / trsize);	
+
+			//alert("maxHeight="+maxHeight+"/myTotalDivH="+myTotalDivH + "/trsize=" + trsize + "/avgHeight=" + avgHeight);
+
+			//alert("00教学安排表总行数：" + trsize + "/调整后行高: " + avgHeight);
+
+			jQuery(".mykb").css("height",avgHeight + "px").css("line-height", avgHeight + "px");
+
+		}
+
+		
+
+		/**
+
+		* 鼠标移入时，弹出Div层显示教学安排详细信息
+
+		*/
+
+		function showLessonScheduleDetail(lesson, weekx, lessonName,event) {
+
+			// 期望用户信息列表框出现的位置
+
+			//alert(weeklessonId);
+
+			//alert(lesson+":"+weekx+":"+lessonName);
+
+			var weeklessonId = "weekly0" + weekx + "_" + lessonName ; 
+
+			//alert("weeklessonId="+weeklessonId);
+
+			var mydiv = "#" + weeklessonId ;
+
+			var li_count = jQuery(mydiv).find("li").length;
+
+			var height = 160 + (li_count/4 - 1)  * 100 ;
+
+			userInfoDiv = jQuery(mydiv)
+
+							//.css("border","1px solid #E3B03B")
+
+							.width("360px")
+
+							.height(height+"px")
+
+							.css("position","absolute")
+
+							.css("z-index","999")
+
+							//.css("background-color","#E6F0EA")
+
+							//.css("color","black")
+
+							.css("background-color","#656565")
+
+							.css("color","#FFFFFF")
+
+							.css("padding","3px 5px")
+
+							.fadeIn(200,function(){});
+
+			var myEvent = event || window.event;
+
+			//console.log("x:y = " + myEvent.clientX + ":" + myEvent.clientY);
+
+			var _left = myEvent.clientX + 30 ;       // 当前位置右移30px
+
+			var _top = 36 * lesson - height + 36 ;   // 当前位置上移高度：课表单元格序号*行高 - div高度 + 行高
+
+			if (lesson == 17 || lesson == 18) {
+
+				_top = 36 * (lesson - 12) - height + 36 ;
+
+			}
+
+			//_top = -50;
+
+			//console.log("_left/_top/height="+_left+":"+_top+":"+height+"/lesson="+lesson);
+
+			userInfoDiv.css("left", _left + "px").css("top", _top + "px");
+
+			userInfoDiv.show();
+
+		}
+
+
+
+		/**
+
+		* 鼠标移出时，隐藏教学安排详细信息
+
+		*/
+
+		function hideme(){
+
+			if (userInfoDiv) {
+
+				userInfoDiv.hide();
+
+			}
+
+		}
+
+		
+
+	</script>
+
+
+
+	</head>
+
+
+
+	<body style="margin: 0 auto; text-align: center;">
+
+	
+
+	<div class='datalist' id="kbDiv"
+
+		style='OVERFLOW: auto; height:100%; width:100%; margin: 1px 3px; display: none; margin: 0 auto; text-align: center;'>
+
+	<table width='99%' border="0" cellpadding='1' style="BORDER-COLLAPSE: collapse; font-family: 宋体;">
+
+		<thead>
+
+			<tr class="mykb" style="display: none;">
+
+				<td colspan="9" style="font-weight: bold; padding-left: 5px; border: 1px solid #FFFFFF;">2026-2027学年第一学期教学安排表(第null周)</td>
+
+			</tr>
+
+			<tr class="mykb">
+
+			 <td class="kb-content" style="width:4%;text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">时段</td>
+
+			 <td class="kb-content" style="width:12%;text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">节次</td>
+
+                
+
+              
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">一<br></td>
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">二<br></td>
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">三<br></td>
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">四<br></td>
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">五<br></td>
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">六<br></td>
+
+			 <td class="kb-content" style="text-align: center; border: 1px solid #DDE2EE;background-color: #F6F7FB;">日<br></td>
+
+              
+
+			</tr>
+
+		</thead>
+
+		<tbody>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 	<td rowspan="4" class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;">上午</td>
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">1</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('1','1','1',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('1','2','1',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('1','3','1',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('1','4','1',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('1','5','1',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('1','6','1',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">2</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('2','1','2',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('2','2','2',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('2','3','2',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('2','4','2',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('2','5','2',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('2','6','2',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">3</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('3','1','3',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('3','2','3',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('3','5','3',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">4</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('4','1','4',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('4','2','4',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('4','5','4',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 	<td rowspan="4" class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;">下午</td>
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">5</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('5','1','5',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('5','3','5',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('5','4','5',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('5','5','5',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">6</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('6','1','6',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('6','3','6',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('6','4','6',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('6','5','6',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">7</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('7','1','7',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('7','2','7',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('7','3','7',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('7','4','7',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('7','5','7',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('7','6','7',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">8</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('8','1','8',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('8','2','8',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('8','3','8',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('8','4','8',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('8','5','8',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('8','6','8',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 	<td rowspan="2" class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;">晚上</td>
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">9</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('9','1','9',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('9','3','9',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('9','4','9',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+				<tr class="mykb">
+
+				 
+
+				 
+
+			    	
+
+			  		
+
+					 
+
+			  		
+
+			  		<td class="kb-content" style="text-align:center; border: 1px solid #DDE2EE; background-color: #F6F7FB;color: #000000;">10</td>
+
+			 		
+
+				 
+
+                    
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('10','1','10',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('10','3','10',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <a href="javascript:void(0);">
+
+                                <td class="have-content" style="background-color:#90BEFA; cursor: pointer; border: 1px solid #EEE;"
+
+                                    onmouseout="jQuery(this).css('background','#90BEFA'); hideme();" onmouseover="jQuery(this).css('background','#368AE2');showLessonScheduleDetail('10','4','10',event);"
+
+                                >&ensp;</td>
+
+                            </a>
+
+                        
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                        
+
+                            
+
+                        
+
+                        
+
+                        
+
+                            <td class="kb-content" style="background-color: #FFFFFF; cursor: default; border: 1px solid #EEE;">&ensp;</td>
+
+                        
+
+                    
+
+				</tr>
+
+            
+
+		</tbody>
+
+      </table>
+
+	</div>
+
+	
+
+	<div id="lessonSchedule-content">
+
+      
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_1" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大国水脉：南水北调</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张静</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;一[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼327</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[5-18周]&nbsp;一[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼520</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly02_1" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1,3-18周]&nbsp;二[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_1" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大学英语3</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>谷香凝</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;三[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼101</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_1" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>中国近代史纲要</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王倩</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[2-6,8-18周]&nbsp;四[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼224</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_1" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1,3,5,9,11,13,15,17周](单)&nbsp;五[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼520</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周](双)&nbsp;五[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>西111机房</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly06_1" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[7周]&nbsp;六[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[8周]&nbsp;六[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_2" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大国水脉：南水北调</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张静</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;一[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼327</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[5-18周]&nbsp;一[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼520</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly02_2" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1,3-18周]&nbsp;二[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_2" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大学英语3</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>谷香凝</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;三[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼101</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_2" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>中国近代史纲要</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王倩</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[2-6,8-18周]&nbsp;四[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼224</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_2" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1,3,5,9,11,13,15,17周](单)&nbsp;五[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼520</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周](双)&nbsp;五[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>西111机房</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly06_2" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[7周]&nbsp;六[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[8周]&nbsp;六[1-2节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_3" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大学英语3</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>谷香凝</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周](双)&nbsp;一[3-4节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼602</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly02_3" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大学体育三</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>魏旻</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;二[3-4节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>东区田径场</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.20本;软件（智设）25.21本;软件（智设）25.22本;软件（智设）25.23本;软件（智设）25.24本……</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_3" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;五[3-4节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼518</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_4" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大学英语3</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>谷香凝</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周](双)&nbsp;一[3-4节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼602</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly02_4" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>大学体育三</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>魏旻</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;二[3-4节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>东区田径场</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.20本;软件（智设）25.21本;软件（智设）25.22本;软件（智设）25.23本;软件（智设）25.24本……</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_4" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;五[3-4节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼518</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_5" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>形势与政策二</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王晓昇</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-5周]&nbsp;一[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼406</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[6-18周](单)&nbsp;一[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼121</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_5" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>中国近代史纲要</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王倩</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[17周]&nbsp;三[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼224</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_5" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概论I</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李君</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;四[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼325</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_5" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[5-18周]&nbsp;五[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼405</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;五[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼520</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_6" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>形势与政策二</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王晓昇</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-5周]&nbsp;一[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼406</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[6-18周](单)&nbsp;一[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼121</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_6" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>中国近代史纲要</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王倩</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[17周]&nbsp;三[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼224</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_6" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概论I</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李君</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;四[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼325</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_6" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[5-18周]&nbsp;五[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼405</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li><br/><li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;五[5-6节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼520</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_7" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;一[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼119</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly02_7" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;二[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼121</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_7" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1,3-18周]&nbsp;三[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_7" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法课程设计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[5-18周]&nbsp;四[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_7" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>中国近代史纲要</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王倩</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[17周]&nbsp;五[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼224</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly06_7" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[9周]&nbsp;六[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼223</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_8" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-18周]&nbsp;一[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼119</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly02_8" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;二[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼121</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_8" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>计算机应用与编程</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>毛红阁</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1,3-18周]&nbsp;三[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_8" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法课程设计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[5-18周]&nbsp;四[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly05_8" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>中国近代史纲要</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>王倩</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[17周]&nbsp;五[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼224</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.28本;软件（智设）25.30本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly06_8" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据库概论</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>张帆</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[9周]&nbsp;六[7-8节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼223</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_9" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-5周](单)&nbsp;一[9-10节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼121</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_9" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>传统发酵食品制作</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>田龙</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[7-15周]&nbsp;三[9-10节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>博睿楼201（二西南）</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>材料24.7本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_9" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法课程设计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;四[9-10节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       
+
+		 				 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly01_10" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>概率论与数理统计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>李梦晓</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-5周](单)&nbsp;一[9-10节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼121</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly03_10" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>传统发酵食品制作</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>田龙</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[7-15周]&nbsp;三[9-10节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>博睿楼201（二西南）</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>材料24.7本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+				 <div id="weekly04_10" class="weeklesson"  style="display: none;" onclick="$(this).hide();">
+
+					<h4 style="padding-top: 5px; padding-bottom: 3px; padding-left: 7px; text-align: left; font-weight: bold;">教学安排信息</h4>
+
+					<div id="divLine" style="clear:both; color:#77c;border-top:1px solid #EEE; padding-bottom:5px;"></div>
+
+					<ul>
+
+						<li style='text-align: left;width: 100%;'>课程名称：<b>数据结构与算法课程设计</b></li><li style='text-align: left;width: 100%;'>任课教师：<b>卢香清</b></li><li style='text-align: left;width: 100%;'>上课时间：<b>[1-4周]&nbsp;四[9-10节]</b></li><li style='text-align: left;width: 100%;'>上课地点：<b>张衡教学楼613</b></li><li style='text-align: left;width: 100%;' class='last_jcli'>合班信息：<b>软件（智设）25.27本;软件（智设）25.28本</b></li>
+
+					</ul>
+
+				 </div>
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		  				 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 				 	 
+
+		 	 
+
+		 	 	
+
+		 	 	
+
+			 				 	 
+
+		 	 
+
+		  	
+
+       	
+
+	</div>
+
+	
+
+	</body>
+
+</html>
+

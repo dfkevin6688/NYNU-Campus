@@ -1,0 +1,167 @@
+<html class="root-main"><head><script src="https://authserver.nynu.edu.cn/authserver/nynuThemes/static/common/ua-parser.min.js"></script><script src="https://authserver.nynu.edu.cn/authserver/nynuThemes/static/common/md5.min.js"></script></head><body>﻿
+<!-- 移动端 --><!-- PC端 --><!--校外用户登录--><!-- 二维码扫码登录 --><!-- 兼容性登录 --><!--校外用户登录--><!-- 帐号登录或动态码登录 -->
+	<meta charset="utf-8"><meta http-equiv="Content-Type" content="text/html; charset=utf-8"><meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1"><title>统一身份认证平台</title>
+	<script>
+	    var inputUserNameTip = "\u8BF7\u8F93\u5165\u7528\u6237\u540D";
+	    var inputPasswordTip = "\u8BF7\u8F93\u5165\u5BC6\u7801";
+	    var inputCodeTip = "\u8BF7\u8F93\u5165\u9A8C\u8BC1\u7801";
+
+	    var inputMobileTip = "\u8BF7\u8F93\u5165\u624B\u673A\u53F7\u6216\u5B66\u53F7";
+	    var inputDynamicTip = "\u8BF7\u8F93\u5165\u9A8C\u8BC1\u7801";
+	    var inputDynamicGetCode = "\u83B7\u53D6\u9A8C\u8BC1\u7801";
+	    //不转码，防止参数丢失
+	    var service = null;
+	    var type = null;
+	</script>
+	<script type="text/javascript">
+		if(service == '' || !service){
+	        service = '';//saml后缀
+	    }
+		var isQrLogin = "false";
+        var captchaSwitch = "1";
+		var needCaptcha = "";
+		var is_dynamicLogin = "true";
+	    var contextPath = "/authserver";
+	    var cllt = "";
+	</script>
+	<link rel="stylesheet" type="text/css" href="/authserver/nynuThemes/static/css/toastr.min.css?v=20261207.152044"><!-- <link rel="stylesheet" type="text/css" th:href="@{${#themes.code('static.path')}+'/web/css/login.css?v='+${@idsVersionInfo.getVersion()}}"/> --><link rel="stylesheet" type="text/css" href="nynuThemes/static/web/css/login.css"><link rel="stylesheet" type="text/css" href="/authserver/nynuThemes/static/web/iconfont/iconfont.css?v=20261207.152044"><!-- <link rel="stylesheet" type="text/css" th:href="@{${#themes.code('static.path')}+'/web/css/fido.css?v='+${@idsVersionInfo.getVersion()}}"/> --><link rel="stylesheet" type="text/css" href="nynuThemes/static/web/css/fido.css"><link rel="stylesheet" type="text/css" href="nynuThemes/static/dzcss/dzindex.css"><script type="text/javascript" src="/authserver/nynuThemes/static/common/jquery-latest.min.js?v=20261207.152044"></script>
+	<script type="text/javascript" src="/authserver/nynuThemes/static/js/plugin/toastr.min.js?v=20261207.152044"></script>
+	<script type="text/javascript" src="/authserver/nynuThemes/static/common/utils.js?v=20261207.152044"></script>
+	<script type="text/javascript" src="/authserver/nynuThemes/static/common/common-header.js?v=20261207.152044"></script>
+	<script type="text/javascript" src="/authserver/nynuThemes/static/common/encrypt.js?v=20261207.152044"></script>
+	<script type="text/javascript" src="/authserver/nynuThemes/static/web/js/fido.js?v=20261207.152044"></script>
+	<script type="text/javascript" src="/authserver/nynuThemes/static/web/js/schoolCombinedLogin.js?v=20261207.152044"></script>
+	<!-- <script type="text/javascript" th:src="@{${#themes.code('static.path')}+'/web/js/login.js?v='+${@idsVersionInfo.getVersion()}}"></script> --><script type="text/javascript" src="nynuThemes/static/web/js/login.js"></script>
+
+
+	<div class="container">
+			<div class="auth-language">
+					<button class="eng_btn">ENG</button><button class="cn_btn active111">中文</button>
+				</div>
+		<div class="imgWrap">
+			<img class="mainbg" src="nynuThemes/static/dzimages/winter.png" alt=""></div>
+		<div class="header_link">
+			<span class="header_link_span header_link_span_active"><a class="header_link_a header_link_a_active" href="https://www.nynu.edu.cn/" target="view_window" id="dznysfzy">南阳师范学院主页</a></span>
+			<span class="header_link_span header_link_span_active"><a class="header_link_a header_link_a_active" href="http://nynu.fanya.chaoxing.com/portal" target="view_window" id="dzzxxx">在线学习</a></span>
+			<span class="header_link_span header_link_span_active"><a class="header_link_a header_link_a_active" href="https://gis.nynu.edu.cn/" target="view_window" id="dznsdh">南师导航</a></span>
+		</div>
+		<div class="wrap">
+			<a id="qrCodeA" class="qrcode" href="/authserver/login?type=qrcode"></a>
+			<section class="main winter">
+				<div class="logo"><img class="logo_img" src="nynuThemes/static/dzimages/logo2.png" alt=""><span class="tysfrz tysfrzactive" id="dztysfrz">统一身份认证</span></div>
+				<div class="tabHead" style="">
+					
+					<span id="pwdLoginSpan" class="lang_text_ellipsis selected_underline" title="账号登录" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block; width: 155px;"><a id="userNameLogin_a" class="loginFont_a userNameLogin_a_winter" href="/authserver/login?type=userNameLogin">账号登录</a></span>
+					<span id="phoneLoginSpan" class="lang_text_ellipsis" title="验证码登录" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: none; width: 155px;"><a id="dynamicLogin_a" class="loginFont_a" href="/authserver/login?type=dynamicLogin">验证码登录</a></span>
+					
+				</div>
+				<div class="login-pc">
+					<!-- fido登录 -->
+					<!-- 手机动态码登录 -->
+					<!-- 用户名密码登录 --><div id="pwdLoginDiv" style=""><div>
+		<div class="methods"></div>
+		<form class="loginFromClass" method="post" id="pwdFromId" action="/authserver/login">
+			<div class="form">
+				<!-- 用户名密码登录 --><div class="m-account">
+					<div class="username item">
+						<span class="prex-icon"><img src="/authserver/nynuThemes/static/web/images/user1.png" class="login-icon"></span> 
+						<input id="username" name="username" type="text" class="no-auto-input" placeholder="账号 Username" title="请输入学号/工号" value="" autocomplete="off"></div>
+					<div class="password item">
+						<span class="prex-icon"><img src="/authserver/nynuThemes/static/web/images/pass1.png" class="login-icon"></span>
+						<input id="password" name="passwordText" type="password" class="no-auto-input" placeholder="密码 Password" title="请输入密码" maxlength="32" autocomplete="off"><input id="saltPassword" name="password" type="hidden"><!-- <a class="input_eye suffix-icon eyehide"></a> --></div>
+					<div class="captcha item hide" id="captchaDiv">
+						<span class="prex-icon"><img src="/authserver/nynuThemes/static/web/images/captcha1.png" class="login-icon"></span> 
+						<input type="text" id="captcha" name="captcha" placeholder="请输入验证码" title="请输入验证码" maxlength="10"><span class="captcha-img">
+							<img id="captchaImg" alt="验证码错误" height="30px"><a class="mask-inner captcha-refresh" onclick="reloadCaptcha(true)" href="javascript:void(0);">刷新</a>
+						</span>
+					</div>
+					<div class="m-rememberMe lang_text_ellipsis" title="
+						记住密码
+					" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">
+						<input type="checkbox" name="rememberMe" id="rememberMe" value="true" style="width:15px;margin-right:5px;"><span style="font-size: 13px">记住密码</span>
+					</div>
+				</div>
+				<div id="formErrorTip" class="form-errorTip lang_text_ellipsis" title="
+					
+					
+				" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">
+					<span id="showErrorTip" class="form-error"></span>
+					<span id="showWarnTip" class="form-warn"></span>
+				</div>
+				<div class="btn">
+					<a id="login_submit" href="javascript:void(0);" class="login-btn lang_text_ellipsis" title="登录" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">登录</a>
+				</div>
+			</div>
+			<input type="hidden" id="_eventId" name="_eventId" value="submit"><input type="hidden" id="cllt" value="REDACTED"><input type="hidden" id="dllt" value="REDACTED"><input type="hidden" name="lt" value="REDACTED"><input type="hidden" id="pwdEncryptSalt" value="REDACTED"><input type="hidden" id="execution" value="REDACTED"></form>
+	</div></div>
+
+					<!-- 帐号激活|忘记密码 --><div class="help">
+						<a id="zxbz" href="https://www2.nynu.edu.cn/wlzx/info/1030/1873.htm" target="view_window">使用帮助</a>
+						<a id="activationAccountId" href="../retrieve-password/accountActivation/index.html" class="activation-account lang_text_ellipsis" title="账号激活" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: none;">账号激活</a>
+						<a id="retrievePassId" href="../retrieve-password/retrievePassword/index.html" class="fo-password lang_text_ellipsis" title="忘记密码" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">忘记密码</a>
+					</div>
+				</div>
+				<!-- 嵌入二维码登录 --><!-- <div class="login-qrcode hide">
+					<div th:replace="${@systemConfigUtils.getConfigTheme()+'/qrLoginPage'} :: qrLoginPage"></div>
+				</div> --></section>
+			<div class="dz_ewm winter_right">
+					<div>
+<script type="text/javascript" src="/authserver/nynuThemes/static/custom/js/qrcode.js?v=20261207.152044"></script>
+<div class="qr_scan_box">
+    <form method="post" id="qrLoginForm" action="/authserver/login" role="form">
+        <div id="qr_code">
+             <div class="qr_scan_code"><img id="qr_img" src="/authserver/qrCode/getCode?uuid=QR-uQjpFuMXmRmp6T1egmK"></div>
+        </div>
+
+        <div id="qr_success" style="display: none">
+            <div class="qr_scan_success">
+                <img src="/authserver/nynuThemes/static/custom/images/Success.png"><span class="title title_h1 lang_text_ellipsis newlang_text_ellipsis" title="扫描成功" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">扫描成功</span>
+                <span class="sub_title lang_text_ellipsis" title="请在手机上「确认登录」" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">请在手机上「确认登录」</span>
+            </div>
+            <div class="scan_footer lang_text_ellipsis" title="返回二维码" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;"><a class="scan_a" href="javascript:refresh();">返回二维码</a></div>
+        </div>
+
+        <div id="qr_invalid" style="display: none">
+            <div class="qr_scan_code">
+                <img id="invalid_img" src="/authserver/qrCode/getCode?uuid=QR-uQjpFuMXmRmp6T1egmK"><div class="qr_scan_Invalid">
+                    <img id="qr_refresh" src="/authserver/nynuThemes/static/custom/images/refresh.png" onclick="refresh()"></div>
+            </div>
+            <span class="title lang_text_ellipsis newtitle" title="点击刷新" style="text-overflow: ellipsis; overflow: hidden; white-space: nowrap; overflow-wrap: break-word; display: inline-block;">点击刷新</span>
+        </div>
+
+        <input type="hidden" name="lt" value="REDACTED"><input type="hidden" name="uuid" id="uuid" value="QR-uQjpFuMXmRmp6T1egmK"><input type="hidden" name="cllt" value="REDACTED"><input type="hidden" id="dllt" value="REDACTED"><input type="hidden" name="execution" value="REDACTED"><input type="hidden" name="_eventId" value="submit"><input type="hidden" name="rmShown" value="1"></form>
+</div>
+</div>
+					<div class="APPLogin">
+							<img class="dl" src="nynuThemes/static/dzimages/dl.png"></div>
+				<div class="wechatLogin">
+					<iframe id="iframe" src="/authserver/combinedLogin.do?type=weixin" frameborder="0" scrolling="no"></iframe>
+				</div>
+					<p class="cus-tabs active" id="dzwxsmdl">今日校园扫码登录</p>
+					<p class="cus-tabs" id="zzwxsmdl">微信扫码登录</p>
+					<p class="cus-tabs" id="dzappxz">今日校园APP下载</p>
+					
+
+			</div>
+			<div class="footer">
+				<div class="ways">
+					<div class="item">
+						<a id="combinedLogin_a_weiXin" href="/authserver/combinedLogin.do?type=weixin">
+							<img src="/authserver/nynuThemes/static/web/images/weixin.png" alt=""></a>
+						<div class="prompt">微信登录</div>
+					</div>
+					</div>
+				<!--跨校认证start--><!--跨校认证end--></div>
+			</div>
+		<div class="language_switch t_switch">
+			<select id="language" onchange="changeLanguage(this)" class="t_switch_list"><option value="zh_CN" selected="selected">简体中文</option><option value="en">English</option></select>
+		</div>
+		<div class="header_bottom">
+			<p>版权所有  南阳师范学院</p>
+			<p>备案号：豫ICP备19004274号-1号-1</p>
+		</div>
+	</div>
+	<!-- 滑块验证码 --><div id="sliderCaptchaDiv" style="width: 100%;height: 100%"></div>
+
+<script src="nynuThemes/static/custom/js/login-language.js" type="text/javascript"></script>
+</body><!-- <script th:src="@{${#themes.code('static.path')}+'/custom/js/login-language.js?v='+${@idsVersionInfo.getVersion()}}" type="text/javascript"></script> --></html>

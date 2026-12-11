@@ -22,14 +22,10 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
 
-final class LearningInbox {
+final class LearningInbox extends WebViewSyncBase {
     private static final String URL = "https://notice.chaoxing.com/pc/notice/myNotice";
     private static final int DETAIL_LIMIT = 2;
     private static final long DETAIL_TIMEOUT = 3000;
-    private final MainActivity host;
-    private final FrameLayout root;
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private WebView web;
     private Consumer<String> callback;
     private String reader, detailReader;
     private Set<String> seen = Collections.emptySet();
@@ -40,7 +36,7 @@ final class LearningInbox {
     private final Runnable detailTimeout = this::skipDetail;
     private final Runnable poll = this::inspect;
 
-    LearningInbox(MainActivity host, FrameLayout root) { this.host = host; this.root = root; }
+    LearningInbox(MainActivity host, FrameLayout root) { super(host, root); }
 
     private static boolean officialList(Uri uri) {
         return "https".equals(uri.getScheme()) && "notice.chaoxing.com".equals(uri.getHost())
@@ -54,16 +50,6 @@ final class LearningInbox {
                 && uri.getUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443);
     }
 
-    private String asset(String name) throws Exception {
-        try (InputStream in = host.getAssets().open(name)) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[1024];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            return new String(out.toByteArray(), StandardCharsets.UTF_8);
-        }
-    }
-
     void read(Consumer<String> result, Set<String> knownIds) {
         if (web != null) { result.accept("null"); return; }
         callback = result;
@@ -71,26 +57,18 @@ final class LearningInbox {
         try {
             if (reader == null) reader = asset("learning-inbox-reader.js");
             if (detailReader == null) detailReader = asset("learning-inbox-detail-reader.js");
-            web = new WebView(host);
-            web.setAlpha(0);
-            web.setFocusable(false);
-            web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-            web.getSettings().setJavaScriptEnabled(true);
-            web.getSettings().setDomStorageEnabled(true);
-            web.getSettings().setAllowFileAccess(false);
-            web.getSettings().setAllowContentAccess(false);
-            web.getSettings().setUserAgentString("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            web = createWebView(WebViewSyncBase.DESKTOP_UA);
             web.setWebViewClient(new WebViewClient() {
                 @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     boolean allowed = detailMode ? officialDetail(request.getUrl()) : officialList(request.getUrl());
                     if (!request.isForMainFrame() || allowed) return false;
-                    ui.post(() -> { if (view == web) { if (detailMode) skipDetail(); else done("null"); } });
+                    callbacks.post(() -> { if (view == web) { if (detailMode) skipDetail(); else done("null"); } });
                     return true;
                 }
                 @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
                     if (view != web) return;
                     boolean allowed = detailMode ? officialDetail(Uri.parse(url)) : officialList(Uri.parse(url));
-                    if (!allowed) ui.post(() -> { if (view == web) { if (detailMode) skipDetail(); else done("null"); } });
+                    if (!allowed) callbacks.post(() -> { if (view == web) { if (detailMode) skipDetail(); else done("null"); } });
                 }
                 @Override public void onPageFinished(WebView view, String url) {
                     if (view != web) return;
@@ -120,8 +98,9 @@ final class LearningInbox {
                     return true;
                 }
             });
-            root.addView(web, 0, new FrameLayout.LayoutParams(-1, -1));
-            ui.postDelayed(timeout, 8000);
+            attach(web);
+            AccountSync.debug("inbox start known=" + seen.size());
+            callbacks.postDelayed(timeout, 8000);
             web.loadUrl(URL);
         } catch (Exception e) { done("null"); }
     }
@@ -132,14 +111,14 @@ final class LearningInbox {
         view.evaluateJavascript(reader, value -> {
             if (web != view) return;
             if (value == null || "null".equals(value)) {
-                ui.removeCallbacks(poll);
-                ui.postDelayed(poll, 300);
+                callbacks.removeCallbacks(poll);
+                callbacks.postDelayed(poll, 300);
                 return;
             }
             try {
                 JSONObject data = new JSONObject(value);
                 if (!data.has("publications")) { done("null"); return; }
-                ui.removeCallbacks(timeout);
+                callbacks.removeCallbacks(timeout);
                 publications = data.optJSONArray("publications");
                 detailQueue = new JSONArray();
                 for (int i = 0; publications != null && i < publications.length(); i++) {
@@ -162,7 +141,7 @@ final class LearningInbox {
     }
 
     private void loadDetail() {
-        ui.removeCallbacks(detailTimeout);
+        callbacks.removeCallbacks(detailTimeout);
         if (web == null) { done("null"); return; }
         if (publications == null || detailQueue == null || detailIndex >= detailQueue.length()) {
             finishPublications(null);
@@ -175,7 +154,7 @@ final class LearningInbox {
             loadDetail();
             return;
         }
-        ui.postDelayed(detailTimeout, DETAIL_TIMEOUT);
+        callbacks.postDelayed(detailTimeout, DETAIL_TIMEOUT);
         web.loadUrl(href);
     }
 
@@ -183,7 +162,7 @@ final class LearningInbox {
         WebView view = web;
         if (view == null) { done("null"); return; }
         view.evaluateJavascript(detailReader, value -> {
-            ui.removeCallbacks(detailTimeout);
+            callbacks.removeCallbacks(detailTimeout);
             if (web != view) return;
             try {
                 JSONObject detail = new JSONObject(value == null ? "{}" : value);
@@ -202,7 +181,7 @@ final class LearningInbox {
     }
 
     private void skipDetail() {
-        ui.removeCallbacks(detailTimeout);
+        callbacks.removeCallbacks(detailTimeout);
         if (web == null) return;
         detailIndex++;
         loadDetail();
@@ -222,22 +201,15 @@ final class LearningInbox {
         if (deliver != null) deliver.accept(result);
     }
 
-    void close() {
-        ui.removeCallbacks(timeout);
-        ui.removeCallbacks(poll);
-        ui.removeCallbacks(detailTimeout);
-        WebView old = web;
-        web = null;
+    @Override void close() {
+        AccountSync.debug("inbox close");
         callback = null;
         publications = null;
         detailQueue = null;
         detailIndex = 0;
         detailMode = false;
         seen = Collections.emptySet();
-        if (old != null) {
-            old.stopLoading();
-            root.removeView(old);
-            old.destroy();
-        }
+        // 延迟回调与 WebView 的移除/销毁由基类统一处理。
+        super.close();
     }
 }

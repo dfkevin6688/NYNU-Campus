@@ -1,19 +1,29 @@
 
 (async () => {
+  window.__nynuLibStage = "start";
   if (location.origin !== "https://mfindnynu.libsp.cn") return {error:"origin"};
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18000);
+  window.__nynuLibStage = "origin-ok";
+  // App 的 WebView 里 fetch 会挂住不返回（见交接文档「已知的坑」），这里统一用 XHR。
+  const send = (method, path, body, headers) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, path, true);
+    xhr.timeout = 18000;
+    for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+    xhr.onload = () => resolve(xhr);
+    xhr.onerror = xhr.ontimeout = () => reject(Error("response"));
+    xhr.send(body == null ? null : body);
+  });
   try {
     const call = async (path, args, group) => {
       const headers = {Accept:"application/json"};
       if (group) headers.groupcode = group;
       if (args !== undefined) headers["Content-Type"]="application/json";
-      const response = await fetch(path, {method:args === undefined ? "GET":"POST", headers,
-        body:args === undefined ? undefined : JSON.stringify(args), credentials:"same-origin",
-        redirect:"error", cache:"no-store", signal:controller.signal});
-      if (response.status === 401 || response.status === 403) throw Error("login");
-      if (!response.ok || !/json/i.test(response.headers.get("content-type") || "")) throw Error("response");
-      return response.json();
+      const xhr = await send(args === undefined ? "GET" : "POST", path,
+        args === undefined ? null : JSON.stringify(args), headers);
+      if (xhr.status === 401 || xhr.status === 403) throw Error("login");
+      if (xhr.status < 200 || xhr.status >= 300 ||
+          !/json/i.test(xhr.getResponseHeader("content-type") || "")) throw Error("response");
+      return JSON.parse(xhr.responseText);
     };
     const config = await call("/find/homePage/getGroupCode", {mappingPath:""});
     const group = String(config?.data?.groupCode || "");
@@ -39,5 +49,5 @@
       historyTotal:Number(history.data.numFound)||history.data.searchResult.length};
   } catch(e) {
     return {error:e?.message==="login" ? "login" : "response"};
-  } finally { clearTimeout(timer); }
+  }
 })()
