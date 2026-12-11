@@ -203,31 +203,31 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 把签名 APK 放到：
 
 ```text
-/var/www/nynu-campus-beta/nynu-campus-0.5.7-53.apk
+/var/www/nynu-campus-beta/nynu-campus-0.6-54.apk
 ```
 
-先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。以下 SHA-256 对应项目的 0.5.7 正式包，自建包请填写实际摘要。
+先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。下面的摘要来自项目的 0.5.7 正式包，仅作格式示例；发布 0.6 前必须替换为实际构建的 SHA-256。
 
 ```json
 {
-  "versionCode": 53,
+  "versionCode": 54,
   "minVersionCode": 44,
-  "versionName": "0.5.7",
-  "notes": "改善校园登录状态、电费缓存与校园密码续登。改善校园网教务访问，以及学习通登录与课程列表读取。",
-  "apk": "/releases/nynu-campus-0.5.7-53.apk",
-  "sha256": "494e0cf91be4ed180e69a10961410dfa62f923ca464e78ac80ff13441282958c"
+  "versionName": "0.6",
+  "notes": "重构同步链路与网络层：解析规则独立成带单测的模块，新增统一网络出口与同步基类；修复会话过期误判、图书馆同步卡死、登录后掉线；校内直连改为「非 VPN 且校内域名可达」；凭据默认保存，失效才要求重输。",
+  "apk": "/releases/nynu-campus-0.6-54.apk",
+  "sha256": "<以实际构建为准>"
 }
 ```
 
-确保 Nginx 能读取 APK，Gunicorn 能读取清单（默认可用 `0644`）。`/v1/update` 每次请求读取当前清单，仅替换 APK 与清单时无需重启服务。0.5.7 的最低版本仍为 44，`minVersionCode` 独立于当前发布版本配置。
+确保 Nginx 能读取 APK，Gunicorn 能读取清单（默认可用 `0644`）。`/v1/update` 每次请求读取当前清单，仅替换 APK 与清单时无需重启服务。`minVersionCode` 独立于当前发布版本配置（目前为 44）。
 
 验证：
 
 ```bash
 curl -fsS https://cat.example.com/nynu/v1/update
-curl -fsSLo /tmp/nynu-campus-0.5.7-53.apk \
-  https://cat.example.com/nynu/releases/nynu-campus-0.5.7-53.apk
-sha256sum /tmp/nynu-campus-0.5.7-53.apk
+curl -fsSLo /tmp/nynu-campus-0.6-54.apk \
+  https://cat.example.com/nynu/releases/nynu-campus-0.6-54.apk
+sha256sum /tmp/nynu-campus-0.6-54.apk
 ```
 
 客户端在配置的服务地址后拼接 `/v1/update` 或清单中的 APK 路径。服务地址若以 `/nynu` 结尾，清单的 `apk` 字段仍写 `/releases/...`。
