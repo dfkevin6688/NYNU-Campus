@@ -522,7 +522,6 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
     const [, headerAccount = "", rawName = ""] = header || [];
     if (headerAccount && expectedAccount && headerAccount.toLowerCase() !== expectedAccount.toLowerCase())
       return {code:"login_required", error:"教务平台仍登录着另一学校账号"};
-    console.log("nynu-reader header=" + (header ? header[1] : "none") + " kind=" + kind);
     if (!header) {
       // 主判据：青果把登录页/过期提示渲染出来（label 为空本身不可靠，正常态未知）。
       let expiredText = bodyText(document);
@@ -531,14 +530,12 @@ async function readAcademicData(kind, timetable, expectedAccount = "") {
       }
       if (/会话(?:已经)?过期|请重新登录|登录超时|未登录/.test(expiredText) ||
           document.querySelector("input[type=password]")) {
-        console.log("nynu-reader expired: " + expiredText.replace(/\s+/g, " ").slice(0, 80));
         return {code:"login_required", error:"教务会话已过期，请重新登录校园账号"};
       }
       console.log("nynu-reader no header, falling back to the saved account");
     }
     const account = headerAccount || expectedAccount || "";
     if (!account) return {code:"login_required", error:"请重新登录校园账号"};
-    console.log("nynu-reader account=" + account + " name=" + (rawName || ""));
     const schoolName = String(rawName).trim();
     const identity = {schoolAccount: account,
       schoolName: /^[\p{L}\p{M}][\p{L}\p{M} .·•’'-]{0,59}$/u.test(schoolName) ? schoolName : ""};

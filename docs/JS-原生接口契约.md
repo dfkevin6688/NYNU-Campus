@@ -80,7 +80,7 @@ Android 侧全部入口都在 `MainActivity` 的 `@JavascriptInterface` 上，�
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
-| `catCachePath` | `url` | String | 命中返回 `file://` 本地缓存路径，未命中返回空串（同步、只查文件） |
+| `catCachePath` | `url` | String | 命中返回 `https://cat-cache.invalid/<sha256>.webp`，由主 WebView 在本地拦截。未命中返回空串 |
 | `catCachePrefetch` | `urlsJson` | 无 | 后台线程池把缺的图下载到 `files/cat-cache/<sha256>.webp`，单张上限 4 MB |
 | `savePhoto` | `dataUrl, filename` | bool | 保存照片到相册 |
 
@@ -113,5 +113,5 @@ Android 侧全部入口都在 `MainActivity` 的 `@JavascriptInterface` 上，�
 2. `connect('account', 学号, 密码, '', true)` 能完成登录并让状态回到 7
 3. `connect('grades', 学号, '', '')` 在会话有效时走复用、失效时用 Vault 自动重登
 4. `serviceRequest('x','update','')` 能拿到 OTA 清单
-5. `catCachePath` / `catCachePrefetch` 走通：首次网络、二次 `file://`
-6. 错误路径：密码错误应触发「只清密文 + 提示重输」，而不是彻底解绑
+5. 首次联网加载封面，再次启动时验证 `catCachePath` 返回的本地图片可用。删除或损坏缓存时检查网络回退。
+6. 明确拒绝已保存凭据时只清对应密文并提示重输。超时、验证码或手动输错时保留原有凭据。

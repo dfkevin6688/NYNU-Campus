@@ -71,9 +71,9 @@
   const catPageCache = new Map();
   const preloadedCatImages = new Set();
   function clearCatPageCache() { catPageCache.clear(); }
-  // 本地缓存命中就用 file://，没命中先走网络，原生那边同时把它存下来。
+  const failedCovers = new Set();
   function catLocal(url) {
-    if (!url || !window.CampusAccount?.catCachePath) return "";
+    if (!url || failedCovers.has(url) || !window.CampusAccount?.catCachePath) return "";
     if (!url.startsWith("http")) return "";
     try { return window.CampusAccount.catCachePath(url) || ""; } catch { return ""; }
   }
@@ -95,7 +95,8 @@
   function primeCatImages() {
     for (const cat of seed) {
       const src = catCover(cat);
-      if (!src || preloadedCatImages.has(src)) continue;
+      // 网络封面按需加载，避免命中原生缓存后仍预取整份目录。
+      if (!src || /^https?:/i.test(src) || preloadedCatImages.has(src)) continue;
       preloadedCatImages.add(src);
       const image = new Image();
       image.decoding = "async";
@@ -569,12 +570,36 @@
     if (source) {
       const local = catLocal(source);
       const eager = className !== "cat-thumb";
-      if (!local) cacheCovers([source]);
-      return '<img class="' + className + '" src="' + esc(local || source) + '" alt="' +
+      if (!local && !failedCovers.has(source)) cacheCovers([source]);
+      const fallback = local ? ' data-remote="' + esc(source) + '"' : "";
+      const portrait = cat.photo && cat.photo !== source ? ' data-portrait="' + esc(cat.photo) + '"' : "";
+      return '<img data-cat-cover class="' + className + '"' + fallback + portrait +
+        ' src="' + esc(local || source) + '" alt="' +
         esc(cat.name) + '" loading="' + (eager ? "eager" : "lazy") + '" decoding="async">';
     }
     return '<div class="' + className + ' cat-letter">' + icon("cats") + "</div>";
   }
+
+  // error 不冒泡。列表、排行和身份选择共用，逐级回退，每个来源只试一次。
+  document.addEventListener("error", event => {
+    const image = event.target;
+    if (!image.matches?.("img[data-cat-cover]")) return;
+    const {remote, portrait} = image.dataset;
+    if (remote) {
+      delete image.dataset.remote;
+      failedCovers.add(remote);
+      clearCatPageCache();
+      image.src = remote;
+    } else if (portrait) {
+      delete image.dataset.portrait;
+      image.src = portrait;
+    } else {
+      const placeholder = document.createElement("div");
+      placeholder.className = image.className + " cat-letter";
+      placeholder.innerHTML = icon("cats");
+      image.replaceWith(placeholder);
+    }
+  }, true);
 
   function catListContent(filter = state.filter) {
     const cacheable = !state.query.trim();

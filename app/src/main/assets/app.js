@@ -608,8 +608,31 @@ async function checkLearningOnOpen(bridge, sweepDue, inboxIsDue) {
   }
   if (handled && rows && epoch === learningSessionEpoch) saveInboxSeen(data);
 }
+// 恢复同一份本机缓存，不走 setSchoolAccount 的切号清理路径。
+function recoverSchoolIdentity() {
+  if (!nativeApp || validSchoolAccount(activeSchoolAccount) || loginRequired.has("school") ||
+      schoolLoginFlow.busy || connection || loggingOut) return false;
+  const account = readCurrentSchoolAccount();
+  if (!account) return false;
+  activeSchoolAccount = account;
+  savedSchoolAccounts.add(account);
+  const cached = readSavedWeek();
+  if (checkedWeek(cached) && cached.schoolLogin && cached.schoolAccount === account) {
+    personal = cached;
+    usePersonal = true;
+    week = activePersonalWeek();
+  }
+  return true;
+}
+
 function refreshVisibleData() {
   const bridge = window.CampusAccount;
+  if (!document.hidden && !loggingOut && !connection && !$("dialog").open) {
+    if (tab === "home" || tab === "profile") {
+      if (recoverSchoolIdentity()) render();
+      else if (tab === "profile") refreshProfileName();
+    }
+  }
   if (tab === "schoolLogin" || schoolLoginFlow.busy || bridge?.restoringAfterRendererExit?.()) return;
   if (tab === "grid" && !document.hidden && !$("dialog").open && timetableDay !== zhDate()) {
     cancelPageSwipe();

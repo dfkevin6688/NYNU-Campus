@@ -21,16 +21,20 @@ function readAcademicCache(key) {
 }
 const schoolAccountKey = "nynu-school-account";
 const schoolAccountsKey = "nynu-saved-school-accounts";
-let activeSchoolAccount = readAcademicCache(schoolAccountKey);
-if (location.pathname === "/android_asset/index.html") {
+function readCurrentSchoolAccount() {
+  const cached = readAcademicCache(schoolAccountKey);
+  if (validSchoolAccount(cached)) return cached;
+  if (location.pathname !== "/android_asset/index.html") return null;
+  let confirmed;
   try {
-    const confirmed = window.CampusAccount?.confirmedSchoolAccount?.();
-    if (validSchoolAccount(confirmed) && !validSchoolAccount(activeSchoolAccount)) {
-      activeSchoolAccount = confirmed;
-      localStorage.setItem(schoolAccountKey, JSON.stringify(confirmed));
-    }
-  } catch {}
+    confirmed = window.CampusAccount?.confirmedSchoolAccount?.();
+  } catch { return null; }
+  if (!validSchoolAccount(confirmed)) return null;
+  try { localStorage.setItem(schoolAccountKey, JSON.stringify(confirmed)); }
+  catch { /* 存储暂时不可写时仍保留本次原生确认的身份。 */ }
+  return confirmed;
 }
+let activeSchoolAccount = readCurrentSchoolAccount();
 const storedSchoolAccounts = readAcademicCache(schoolAccountsKey);
 const savedSchoolAccounts = new Set([
   ...(Array.isArray(storedSchoolAccounts) ? storedSchoolAccounts : []),
@@ -41,8 +45,14 @@ let expandedGradeTerm = "";
 let gradeError = "";
 const schoolNameKey = account => "nynu-school-name:" + account;
 function activeSchoolName() {
-  const name = validSchoolAccount(activeSchoolAccount) ? readAcademicCache(schoolNameKey(activeSchoolAccount)) : null;
-  return typeof name === "string" ? name : "";
+  if (!validSchoolAccount(activeSchoolAccount)) return "";
+  const name = readAcademicCache(schoolNameKey(activeSchoolAccount));
+  if (typeof name === "string" && name.trim()) return name;
+  // 仅从已校验属于当前账号的快照补显示，不能从历史账号推断登录状态。
+  const fromWeek = personal?.schoolLogin && personal.schoolAccount === activeSchoolAccount
+    ? personal.schoolName : "";
+  const fallback = fromWeek || cachedGrades()?.schoolName;
+  return typeof fallback === "string" ? fallback : "";
 }
 function setSchoolAccount(account, name = "") {
   if (validSchoolAccount(activeSchoolAccount) && validSchoolAccount(account) &&

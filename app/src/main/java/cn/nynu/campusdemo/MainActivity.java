@@ -482,13 +482,13 @@ public class MainActivity extends Activity {
          * 仅调试包可用：把读者解析过的原始页面落到 files/fixtures/，供 tests/fixtures 抓样本。
          * 正式包（非 debuggable）直接忽略，不落任何文件。
          */
-        /** 猫咪封面本地缓存：命中返回 file:// 路径，未命中返回空串。 */
+        /** 命中时仅暴露摘要，主 WebView 拦截该地址，无需打开私有文件访问权限。 */
         @JavascriptInterface public String catCachePath(String url) {
             if (mainBridge != this || url == null || url.isEmpty()) return "";
             try {
                 java.io.File file = catCacheFile(url);
                 if (file != null && file.isFile() && file.length() > 0) {
-                    return android.net.Uri.fromFile(file).toString();
+                    return CAT_CACHE_ORIGIN + file.getName();
                 }
             } catch (Exception ignored) { }
             return "";
@@ -2121,6 +2121,8 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static final String CAT_CACHE_ORIGIN = "https://cat-cache.invalid/";
+
     private void openMainPage() {
         screen = new WebView(this);
         screen.getSettings().setJavaScriptEnabled(true);
@@ -2156,6 +2158,25 @@ public class MainActivity extends Activity {
             }
         });
         screen.setWebViewClient(new WebViewClient() {
+            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(
+                    WebView view, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (!url.startsWith(CAT_CACHE_ORIGIN)) return null;
+                String name = url.substring(CAT_CACHE_ORIGIN.length());
+                if (view == screen && !request.isForMainFrame() && "GET".equals(request.getMethod())
+                        && name.matches("[0-9a-f]{64}\\.webp")) {
+                    java.io.File file = new java.io.File(new java.io.File(getFilesDir(), "cat-cache"), name);
+                    try {
+                        return new android.webkit.WebResourceResponse("image/webp", null,
+                                new java.io.FileInputStream(file));
+                    } catch (java.io.IOException missing) {
+                        // 缓存可能刚被清理，页面会用原始 URL 重试。
+                    }
+                }
+                return new android.webkit.WebResourceResponse("image/webp", null, 404, "Not Found",
+                        java.util.Collections.emptyMap(), null);
+            }
+
             @Override public void onPageFinished(WebView view, String url) {
                 if (view != screen || !"file:///android_asset/index.html".equals(url)) return;
                 if (restoringRenderer) {

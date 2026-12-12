@@ -20,9 +20,20 @@ function setDisclosureExpanded(trigger, body, open) {
   if (open) body.removeAttribute("aria-hidden");
   else body.setAttribute("aria-hidden", "true");
 }
+function refreshProfileName() {
+  const heading = document.querySelector(".profile-identity h2[data-name-pending]");
+  if (!heading || tab !== "profile" || loggingOut) return;
+  const name = activeSchoolName();
+  if (!name) return;
+  heading.textContent = name;
+  delete heading.dataset.namePending;
+}
 function profile() {
+  recoverSchoolIdentity();
   const linked = validSchoolAccount(activeSchoolAccount);
   const schoolName = activeSchoolName();
+  const pending = linked && !schoolName;
+  if (pending) queueMicrotask(refreshProfileName);
   const schoolStatus = connection === "account" ? accountStatus : personal?.schoolLogin
     ? "上次同步 " + new Date(personal.importDate).toLocaleString("zh-CN", {hour12:false})
     : "读取本学期课表及考核方式";
@@ -36,7 +47,7 @@ function profile() {
   return `<div class="heading profile-heading"><h1>我的</h1></div>
     <section class="card profile-intro">
       <span class="profile-avatar">${icon("profile")}</span>
-      <div class="profile-identity"><h2>${esc(schoolName || (linked ? "姓名待同步" : "南阳师范学院"))}</h2>
+      <div class="profile-identity"><h2${pending ? " data-name-pending" : ""}>${esc(schoolName || (linked ? "姓名待同步" : "南阳师范学院"))}</h2>
       <p class="subtitle">${linked ? "学号 " + esc(activeSchoolAccount) : "尚未登录学校账号"}</p></div>
     </section>
     ${loginRows ? profileGroup("登录账号", loginRows) : ""}

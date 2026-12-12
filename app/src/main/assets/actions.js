@@ -497,8 +497,18 @@ setInterval(() => {
   if (tab === "home" && usePersonal && !$("dialog").open)
     render();
 }, 30000);
-if (nativeApp && !validSchoolAccount(activeSchoolAccount)) {
+if (nativeApp && !validSchoolAccount(activeSchoolAccount) && !recoverSchoolIdentity()) {
   tab = "schoolLogin";
+  // 冷启动时桥或缓存可能短暂不可用。已开始填写、主动退出或切页时不抢走表单。
+  const initialFormRetry = () => {
+    const form = document.querySelector("[data-school-page]");
+    if (tab !== "schoolLogin" || !form || form.contains(document.activeElement) ||
+        form.elements.account.value || form.elements.password.value || schoolLoginFlow.issue ||
+        !recoverSchoolIdentity()) return;
+    got(launchPage, false);
+    saveWidgets();
+  };
+  setTimeout(initialFormRetry, 600);
 }
 applyTheme();
 window.openWidgetPage = page => {

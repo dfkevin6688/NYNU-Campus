@@ -203,18 +203,18 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 把签名 APK 放到：
 
 ```text
-/var/www/nynu-campus-beta/nynu-campus-0.6-54.apk
+/var/www/nynu-campus-beta/nynu-campus-0.6.1-55.apk
 ```
 
-先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。下面的摘要来自项目的 0.5.7 正式包，仅作格式示例；发布 0.6 前必须替换为实际构建的 SHA-256。
+先上传签名 APK，再从公网下载一次并核对 SHA-256。确认文件可下载后，在同目录写完新版清单，再用重命名原子替换 `/var/lib/nynu-campus/update.json`。发布前请把示例中的摘要替换为实际 APK 的 SHA-256。
 
 ```json
 {
-  "versionCode": 54,
+  "versionCode": 55,
   "minVersionCode": 44,
-  "versionName": "0.6",
-  "notes": "重构同步链路与网络层：解析规则独立成带单测的模块，新增统一网络出口与同步基类；修复会话过期误判、图书馆同步卡死、登录后掉线；校内直连改为「非 VPN 且校内域名可达」；凭据默认保存，失效才要求重输。",
-  "apk": "/releases/nynu-campus-0.6-54.apk",
+  "versionName": "0.6.1",
+  "notes": "修复咪咪列表部分头像不显示的问题，缓存失效时自动重新加载。改进校园账号和姓名的恢复逻辑，避免认证超时误清已保存的密码。",
+  "apk": "/releases/nynu-campus-0.6.1-55.apk",
   "sha256": "<以实际构建为准>"
 }
 ```
@@ -225,9 +225,9 @@ sudo chmod 755 /var/lib/nynu-campus/cats/view \
 
 ```bash
 curl -fsS https://cat.example.com/nynu/v1/update
-curl -fsSLo /tmp/nynu-campus-0.6-54.apk \
-  https://cat.example.com/nynu/releases/nynu-campus-0.6-54.apk
-sha256sum /tmp/nynu-campus-0.6-54.apk
+curl -fsSLo /tmp/nynu-campus-0.6.1-55.apk \
+  https://cat.example.com/nynu/releases/nynu-campus-0.6.1-55.apk
+sha256sum /tmp/nynu-campus-0.6.1-55.apk
 ```
 
 客户端在配置的服务地址后拼接 `/v1/update` 或清单中的 APK 路径。服务地址若以 `/nynu` 结尾，清单的 `apk` 字段仍写 `/releases/...`。

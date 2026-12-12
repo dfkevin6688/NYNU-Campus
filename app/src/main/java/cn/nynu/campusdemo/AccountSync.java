@@ -214,8 +214,7 @@ final class AccountSync extends WebViewSyncBase {
                 h.equals("vpn.nynu.edu.cn") || h.equals("authserver.nynu.edu.cn") : h.endsWith(".chaoxing.com"));
     }
     void start() {
-        debug("sync start kind=" + kind + " school=" + school + " account=" + account
-                + " password=" + (password.isEmpty() ? "none" : "saved") + " savedVault=" + canUseSaved);
+        debug("sync start kind=" + kind + " school=" + school + " savedVault=" + canUseSaved);
         web = new WebView(host);
         web.setAlpha(0);
         web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -237,10 +236,10 @@ final class AccountSync extends WebViewSyncBase {
             prepareVerificationPanel();
             deadline = loginStarted + LOGIN_LIMIT;
         }
-        // 调试包把页面里的 console.log 转发到 logcat，读者报错时不必再靠 CDP。
+        // 官方页面的控制台内容可能包含身份信息，只保留级别和行号。
         web.setWebChromeClient(new android.webkit.WebChromeClient() {
             @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
-                debug("js " + message.message() + " @" + message.lineNumber());
+                debug("js " + message.messageLevel() + " @" + message.lineNumber());
                 return true;
             }
         });
@@ -550,7 +549,7 @@ final class AccountSync extends WebViewSyncBase {
             if (skipFullCourse(issue)) return true;
         }
         finish(null, issue, false);
-        debug("watchdog expired: " + issue + " url=" + (web == null ? "closed" : web.getUrl()));
+        debug("watchdog expired kind=" + kind);
         return true;
     }
     private final Runnable watchdog = new Runnable() {
@@ -624,7 +623,7 @@ final class AccountSync extends WebViewSyncBase {
         Uri u = Uri.parse(web.getUrl());
         if (!u.toString().equals(lastLoggedUrl)) {
             lastLoggedUrl = u.toString();
-            debug("url " + (lastLoggedUrl.length() > 150 ? lastLoggedUrl.substring(0, 150) : lastLoggedUrl));
+            debug("url host=" + u.getHost());
         }
         if (!allowed(u)) {
             powerLog("blocked " + u);
@@ -980,14 +979,16 @@ final class AccountSync extends WebViewSyncBase {
         debug("authenticate submitted=" + submitted + " reused=" + reusedSession);
         if (submitted != 0) {
             if (SystemClock.elapsedRealtime()-submitted < 6500) schedule();
-            else {
-                // 表单已提交却始终回不到门户：只有「密码变了」这种情况才作废保存的密码，
-                // 其它情况（验证码、网关抖动）保留凭据，下次还能自动续登。
-                if (host.clearSchoolPassword()) {
-                    debug("stored password rejected -> ask the user to re-enter");
-                    finish(null, "校园密码已变更，请重新输入密码", true);
-                } else finish(null, "认证未完成，请检查账号密码或官方验证要求", true);
-            }
+            else web.evaluateJavascript("(" + submit + ")({kind:'account',checkRejection:true})", result -> {
+                if (current != generation || expired()) return;
+                if (!"true".equals(result)) {
+                    finish(null, "校园认证未完成，请稍后重试或检查官方验证要求", false);
+                    return;
+                }
+                // 手动输入失败时，保留之前登录账号的凭据。
+                if (loadedSaved || manualSaved) host.clearSchoolPassword();
+                finish(null, "校园账号或密码有误，请重新输入", true);
+            });
             return;
         }
         if (password.isEmpty() && !loadSaved()) { finish(null,"请登录账号",true); return; }
@@ -1002,7 +1003,7 @@ final class AccountSync extends WebViewSyncBase {
             JSONObject args = new JSONObject().put("kind",school ? "account" : "chaoxing")
                     .put("account",account).put("password",password).put("fromVault",loadedSaved);
             web.evaluateJavascript("(" + submit + ")(" + args + ")", value -> {
-                debug("accountForm submit=" + value + " url=" + (web == null ? "closed" : String.valueOf(web.getUrl())));
+                debug("accountForm submitted=" + "true".equals(value));
                 if (expired()) return;
                 submitting = false;
                 if ("true".equals(value)) {
@@ -1445,7 +1446,7 @@ final class AccountSync extends WebViewSyncBase {
                     .put("account", account).put("password", password).put("fromVault", true);
             submitting = true;
             web.evaluateJavascript("(" + submit + ")(" + args + ")", value -> {
-                debug("accountForm submit=" + value + " url=" + (web == null ? "closed" : String.valueOf(web.getUrl())));
+                debug("accountForm submitted=" + "true".equals(value));
                 submitting = false;
                 if (expired()) return;
                 if ("true".equals(value)) {
@@ -1468,10 +1469,8 @@ final class AccountSync extends WebViewSyncBase {
             try { data.put("remembered", rememberResult); } catch (Exception ignored) {}
         }
         // 只有真提交过密码、还是失败时，才认为保存的密码不可用。会话过期（没提交过）不该关自动登录。
-        if (data == null && loadedSaved && auth && submitted > 0 &&
-                (school ? !schoolAuthenticated : !readingHomework)) {
-            (school ? host.schoolVault() : host.learningVault()).setAuto(false);
-            if (school) debug("school credential auto-login disabled after failed submission");
+        if (!school && data == null && loadedSaved && auth && submitted > 0 && !readingHomework) {
+            host.learningVault().setAuto(false);
         }
         if (data != null && data.toString().getBytes(StandardCharsets.UTF_8).length > 200000) {
             issue = "返回的数据过大"; data = null;

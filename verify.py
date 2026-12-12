@@ -44,7 +44,7 @@ def main():
     result = run(["node", "--test"] + test_files)
     output = (result.stdout or "") + (result.stderr or "")
     counts = dict(re.findall(r"[ℹ#]\s*(tests|pass|fail|skipped|cancelled)\s+(\d+)", output))
-    check("parser unit tests", result.returncode == 0 and counts.get("fail", "1") == "0",
+    check("JS tests", result.returncode == 0 and counts.get("fail", "1") == "0",
           re.sub(r"\s+", " ", output.strip().splitlines()[-1] if output.strip() else "")[:200])
     if counts:
         print("      tests={} pass={} fail={} skipped={}".format(
@@ -122,7 +122,7 @@ def main():
         check("CHANGELOG newest first", all(dates[i] >= dates[i + 1] for i in range(len(dates) - 1)))
         check("CHANGELOG entry has verify line", "验证：" in changelog)
     else:
-        skip("CHANGELOG 不在仓库里，跳过改动记录检查")
+        print("SKIP  CHANGELOG 不在仓库里，跳过改动记录检查")
     # 密码保存：默认开启，只在失效时清密文
     vault = read("app/src/main/java/cn/nynu/campusdemo/LearningVault.java")
     check("vault forgetPassword keeps remember", "synchronized boolean forgetPassword()" in vault)

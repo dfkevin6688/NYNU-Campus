@@ -31,7 +31,7 @@
 
 ```text
 app/src/main/assets/          前端（49 个 JS，约 1.5 万行，第三方 jsqr 另计）
-  parsers.js                  教务/门户解析规则，纯函数，唯一带单测的模块
+  parsers.js                  教务/门户解析规则，纯函数
   courses.js                  学期、课程名、作业倒计时规则
   app.js                      全局状态与启动引导（模块中枢，约 830 行）
   *-page.js                   各页面：今天/课表/待办/我的/电费/图书馆/轨迹/培养方案/登录…
@@ -49,7 +49,7 @@ app/src/main/java/…/          原生（25 个 Java，约 7,000 行）
   LearningVault.java          凭据加密存储（AndroidKeyStore）
   *Api.java                   图书馆 / 轨迹 / 洗衣 / 喝水 / 自建服务客户端
 server/                       自建服务端（Python + SQLite + Nginx）
-tests/ + verify.py            解析器单测（35 条）与工程自检
+tests/ + verify.py            解析器、课程规则、页面启动与导航测试，工程自检
 ```
 
 约定：新页面按 `*-page.js` 切分并在 `index.html` 里排在 `app.js` 之前；原生网络请求一律走 `Http`，不要在业务类里直接 `openConnection`。
@@ -110,7 +110,9 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-当前版本为 **0.6**（`versionCode 54`），最低支持 Android 8.0（API 26）。可在「我的 → 检查更新」升级，也可下载签名 APK 覆盖安装。
+当前版本为 **[0.6.1](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.6.1)**（`versionCode 55`），最低支持 Android 8.0（API 26）。可在「我的 → 检查更新」升级，也可[下载签名 APK](https://github.com/dfkevin6688/NYNU-Campus/releases/download/v0.6.1/nynu-campus-0.6.1-55.apk) 覆盖安装。
+
+修复咪咪列表部分头像不显示的问题，缓存失效时自动重新加载。改进校园账号和姓名的恢复逻辑，避免认证超时误清已保存的密码。
 
 0.6 是一次以工程结构为主的版本：`app.js` 从 4,052 行拆成 16 个页面模块（现在 833 行）、解析规则独立成带单测的 `parsers.js`、原生新增统一网络层 `Http` 与同步基类 `WebViewSyncBase`。行为上修掉了「会话过期被误判成学号缺失」「图书馆同步卡死」「登录后立刻掉线」三处老问题，并把校内直连的判定改成「非 VPN 且校内教务域名可达」。凭据保存改为默认勾选，只有密码真的失效才要求重新输入。
 
@@ -148,13 +150,17 @@ Linux / macOS：
 
 ## 自检
 
-改动后先跑一遍工程自检，它会检查 JS 语法、清单与版本、读者注入链路、基类覆盖、网络层出口、凭据语义，并运行解析器单测：
+本地验证使用 Python 3 和 Node.js 24。首次检出时，如果没有安装 jsdom，在项目根目录运行 `npm install --prefix tests --no-save --package-lock=false jsdom@29.1.1`。
+
+改动后运行工程自检。它会检查 JS 语法、清单与版本、读者注入链路、基类覆盖、网络层出口和凭据语义，并执行 `tests/*.test.js`。
 
 ```bash
 python verify.py
 ```
 
-当前基线：35 条测试全通过、49 个 JS 文件语法通过；`tests/fixtures/` 里有 4 份真实教务样本（成绩/课表/培养方案/空教室），每份都带 `.encoding` 标记。
+当前基线包括 35 条解析与课程规则测试、9 条页面和认证测试以及 49 个 JS 文件的语法检查。`tests/startup.test.js` 在 jsdom 中检查冷启动、底栏导航、身份恢复、认证提示判断、猫咪封面回退和图书馆返回路径。Android WebView 的进程恢复、图片解码和真实登录仍需真机验证。
+
+`tests/fixtures/` 里有 4 份真实教务样本（成绩/课表/培养方案/空教室），每份都带 `.encoding` 标记。
 
 
 ## 逆向接入说明
