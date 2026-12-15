@@ -304,10 +304,12 @@ final class AccountSync extends WebViewSyncBase {
                     // 改道登录会主动中断当前页，WebView 会以"未知错误"（ERR_ABORTED）回调，
                     // 这不是网络故障。
                     if (power && powerLoggingIn && error.getErrorCode() == WebViewClient.ERROR_UNKNOWN) return;
-                    // 校园网里 VPN 网关常直接连不上，先尝试校内入口，再报错。
+                    // 校园网里 VPN 网关常直接连不上：先尝试校内入口，再报错。
                     if (school && !campusEntry && error.getErrorCode() != WebViewClient.ERROR_UNKNOWN
-                            && !CampusNet.inspect(host).vpn && campusReachable(true)
-                            && openSchoolCampus()) return;
+                            && openSchoolCampusFallback()) return;
+                    // 校内入口不可用（例如校外网络）时，回退 VPN 门户一次。
+                    if (school && campusEntry && error.getErrorCode() != WebViewClient.ERROR_UNKNOWN
+                            && fallbackSchoolPortal()) return;
                     finish(null, power ? "无法连接电费服务（" + where + "，" + networkErrorText(error.getErrorCode()) + "）"
                             : school ? "无法连接学校（" + where + " " + error.getErrorCode() + "），请检查网络后重试"
 
@@ -319,7 +321,9 @@ final class AccountSync extends WebViewSyncBase {
                     int status = response.getStatusCode();
                     if (school && status == 403 && "vpn.nynu.edu.cn".equals(request.getUrl().getHost())
                             && !schoolAuthenticated && submitted == 0
-                            && !CampusNet.inspect(host).vpn && openSchoolCampus()) return;
+                            && openSchoolCampusFallback()) return;
+                    if (school && campusEntry && (status == 401 || status == 403)
+                            && !schoolAuthenticated && submitted == 0 && fallbackSchoolPortal()) return;
                     if (directSchoolEntry && retrySchoolPortal()) return;
                     if (power) {
                         // 自动登录阶段停留的页面与电费无关，不据此判定失败。
@@ -331,9 +335,26 @@ final class AccountSync extends WebViewSyncBase {
                         callbacks.post(() -> { if (v == web && !restartForLearningAuth())
                             finish(null, "学习通要求重新登录（HTTP 401）", true); });
                     } else {
-                        // 带上 host + 状态码：401 是 VPN 代理层拒绝，还是青果拒绝，看这一行就能分清。
                         String host = request.getUrl().getHost();
-                        String where = host + (request.getUrl().getPath() == null ? "" : request.getUrl().getPath());
+                        String path = request.getUrl().getPath() == null ? "" : request.getUrl().getPath();
+                        String where = host + path;
+                        // 统一认证在表单提交后可能以 401 返回错误页（密码错误、需要验证码等）。
+                        // 这不是页面加载失败：继续读页面，交给 read()/authenticate() 判断提示文案。
+                        if (school && status == 401 && submitted != 0 && path.endsWith("/authserver/login")) {
+                            debug("authserver login submit returned 401, keep reading page");
+                            schedule();
+                            return;
+                        }
+                        // VPN 代理拒绝（401）：校园网里很常见——先回退校内入口，不行再清票据重走门户。
+                        if (school && status == 401 && submitted == 0 && "vpn.nynu.edu.cn".equals(host)) {
+                            if (openSchoolCampusFallback()) return;
+                            if (!proxyRetried) {
+                                proxyRetried = true;
+                                debug("vpn proxy rejected session (401) -> clear session and retry portal");
+                                clearSchoolSession(() -> { if (web != null && !expired()) web.loadUrl(SCHOOL_PORTAL); });
+                                return;
+                            }
+                        }
                         debug("http error " + status + " " + where);
                         finish(null, (school ? "教务页面" : learningStep) + "加载失败（HTTP " + status + " " + where + "）", false);
                     }
@@ -359,12 +380,12 @@ final class AccountSync extends WebViewSyncBase {
             web.loadUrl(POWER_ENTRY);
         } else if (school) {
             deadline = loginStarted + 120_000;
-            // 单一判据：默认网络不是 VPN，且校内教务域名能直连。
-            // VPN 隧道（TUN/EasyConnect）会把校内域名一并透传，所以必须排除 VPN；
-            // 4G / 家用网虽然非 VPN，但连不上校内域名 —— 两边都排除后剩下的就是校园网。
+            // 校园网判据：优先看校园 DNS/地址，其次「非 VPN 且校内教务域名可达」。
+            // 这里必须阻塞探测（最多 1.5 秒）：非阻塞探测在冷启动或缓存过期时会返回 false，
+            // 校园网里也会误走 VPN 门户，而校园网内 VPN 门户恰恰进不去（0.6 重构引入的回归）。
             CampusNet.State networkState = CampusNet.inspect(host);
-            boolean reachable = campusReachable(false);
-            boolean campus = reachable && !networkState.vpn;
+            boolean reachable = campusReachable(true);
+            boolean campus = reachable && (networkState.campus || !networkState.vpn);
             debug("network " + networkState + " campusReachable=" + reachable
                     + " campusEntry=" + campus);
             if (campus) {
@@ -403,7 +424,8 @@ final class AccountSync extends WebViewSyncBase {
         if (campusProbeAt != 0 && now - campusProbeAt < 60_000) return campusProbeHit;
         if (!blocking) {
             warmCampusProbe();
-            return false;
+            // 缓存过期时沿用上次结果，避免「过了一分钟，第一次同步必然误走 VPN」。
+            return campusProbeAt != 0 && campusProbeHit;
         }
         boolean hit = false;
         java.net.HttpURLConnection connection = null;
@@ -563,6 +585,7 @@ final class AccountSync extends WebViewSyncBase {
     private boolean reusedSession;
     private boolean sessionRetried;
     private boolean directSchoolEntry;
+    private boolean proxyRetried;
 
     private boolean retrySchoolPortal() {
         if (!directSchoolEntry || web == null || expired()) return false;
@@ -576,6 +599,28 @@ final class AccountSync extends WebViewSyncBase {
         directSchoolEntry = false;
         callbacks.removeCallbacks(poll);
         callbacks.post(() -> { if (web != null && !expired()) web.loadUrl(SCHOOL_CAMPUS_ROOT); });
+        return true;
+    }
+
+    private boolean campusFallbackTried, portalFallbackTried;
+
+    /** VPN 门户进不去（校园网内常见 401/403/加载失败）时，回退到校内直连入口一次。 */
+    private boolean openSchoolCampusFallback() {
+        if (campusEntry || campusFallbackTried || web == null || expired()) return false;
+        if (!campusReachable(true)) return false;
+        campusFallbackTried = true;
+        debug("vpn portal unusable -> fallback to campus entry");
+        return openSchoolCampus();
+    }
+
+    /** 校内入口不可用时回退到 VPN 门户一次（例如校外网络但校内域名恰好可探测）。 */
+    private boolean fallbackSchoolPortal() {
+        if (portalFallbackTried || web == null || expired()) return false;
+        portalFallbackTried = true;
+        campusEntry = false;
+        directSchoolEntry = false;
+        debug("campus entry unusable -> fallback to vpn portal");
+        callbacks.post(() -> { if (web != null && !expired()) web.loadUrl(SCHOOL_PORTAL); });
         return true;
     }
 
@@ -638,7 +683,8 @@ final class AccountSync extends WebViewSyncBase {
         } else if (!school) {
             readLearningPage(u, path, current);
         } else if (path.endsWith("/authserver/login")) {
-            if (campusEntry && (!"authserver.nynu.edu.cn".equals(u.getHost())
+            // 提交后（尤其是 401 错误页）URL 会丢掉 service 查询参数，只在初始页做一致性校验。
+            if (campusEntry && submitted == 0 && (!"authserver.nynu.edu.cn".equals(u.getHost())
                     || !SCHOOL_CAMPUS_CAS.equals(u.getQueryParameter("service")))) {
                 finish(null, "校内教务的统一认证入口发生变化，请重试", false);
                 return;

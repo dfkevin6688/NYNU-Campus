@@ -130,7 +130,7 @@ function scheduleGrid(targetWeek, targetColumn) {
   const todayLane = !dailyView && current
     ? `<div class="tt-today-lane" aria-hidden="true" style="grid-column:${bodyDays.indexOf(current) + 2};grid-row:1 / -1"></div>`
     : "";
-  return {date, html:`<div class="tt-week${dailyView ? "" : " tt-week-overview"}" data-week-date="${date || ""}" style="--days:${days.length};--slots:${lastSlot}">
+  return {date, html:`<div class="tt-week${dailyView ? "" : " tt-week-overview"}${days.length <= 6 ? " tt-inline-heads" : ""}" data-week-date="${date || ""}" style="--days:${days.length};--slots:${lastSlot}">
     <div class="tt-days"><span class="month-label">${date ? Number(date.slice(5, 7)) + "月" : "节次"}</span>${headers}</div>
     <div class="tt-scroll" tabindex="0" aria-label="课表"><div class="tt-body" style="--days:${bodyDays.length}">${todayLane}${axis}${cards}</div></div></div>`};
 }

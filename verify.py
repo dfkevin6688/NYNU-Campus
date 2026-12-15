@@ -143,15 +143,26 @@ def main():
     check("sync base injects parsers", 'asset("parsers.js")' in base)
     account_sync = read("app/src/main/java/cn/nynu/campusdemo/AccountSync.java")
     check("AccountSync extends base", "final class AccountSync extends WebViewSyncBase" in account_sync)
-    check("校园网单一判据", "reachable && !networkState.vpn" in account_sync)
+    # 0.6.1 修复：校园网判据必须保留「VPN 传输下的校园 DNS/地址」，否则校园网 + 代理会误走 VPN 门户。
+    check("校园网判据（校园 DNS/地址优先）", "reachable && (networkState.campus || !networkState.vpn)" in account_sync)
     net_helper = read("app/src/main/java/cn/nynu/campusdemo/CampusNet.java")
     check("CampusNet detects vpn", "TRANSPORT_VPN" in net_helper)
     check("CampusNet checks campus dns", "211.84." in net_helper)
     check("AccountSync uses CampusNet", "CampusNet.inspect(host)" in account_sync)
     check("network state permission", "ACCESS_NETWORK_STATE" in read("app/src/main/AndroidManifest.xml"))
-    check("校内兜底要非VPN+连通", "!CampusNet.inspect(host).vpn && campusReachable(true)" in account_sync)
+    check("校内兜底回退（VPN 门户进不去时走校内入口）", "openSchoolCampusFallback()" in account_sync
+          and "campusReachable(true)" in account_sync)
+    check("校内入口失败可回退 VPN 门户", "fallbackSchoolPortal()" in account_sync)
+    check("CAS 提交后 401 继续读页面", "path.endsWith(\"/authserver/login\")" in account_sync
+          and "submitted != 0" in account_sync)
     check("AccountSync drops local asset reader", "private String asset(" not in account_sync)
     check("AccountSync uses base handler", "callbacks." in account_sync and "Handler handler" not in account_sync)
+    library_page = read("app/src/main/assets/library-page.js")
+    check("图书馆二次检索不被旧缓存覆盖", "searchActive" in library_page and "if (searchActive || state.items.length) return;" in library_page)
+    sheets_page = read("app/src/main/assets/sheets-page.js")
+    check("弹层关闭有超时兜底", "setTimeout(finish, 350)" in sheets_page)
+    timetable_css = read("app/src/main/assets/style.css")
+    check("课表大字体排版上限", "--tt-cap:" in timetable_css and "--tt-axis:" in timetable_css)
     for name in ("TrajectorySync", "LibrarySync"):
         source = read(f"app/src/main/java/cn/nynu/campusdemo/{name}.java")
         check(f"{name} extends base", f"final class {name} extends WebViewSyncBase" in source)

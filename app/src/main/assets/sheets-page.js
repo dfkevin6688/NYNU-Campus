@@ -15,12 +15,13 @@ function animatePageEntry(name, {target, direction = 0} = {}) {
     {opacity:1, transform:"translate3d(0,0,0)"}
   ], {duration:175, easing:"cubic-bezier(.22,.7,.34,1)"});
 }
-let sheetMotion = null, sheetView = "", sheetClosing = false;
+let sheetMotion = null, sheetView = "", sheetClosing = false, sheetToken = 0;
 function showSheetDialog(d, view) {
   if ($("required-update").open) return;
   const opening = !d.open;
   const switching = sheetView !== view || sheetClosing;
   if (opening || switching) {
+    sheetToken++;
     sheetMotion?.cancel();
     sheetMotion = null;
     sheetClosing = false;
@@ -38,6 +39,7 @@ function showSheetDialog(d, view) {
 function closeSheet() {
   const d = $("dialog");
   if (!d.open || sheetClosing) return;
+  const token = ++sheetToken;
   sheetMotion?.cancel();
   if (swipeMotion.matches || !d.animate) { d.close(); return; }
   sheetClosing = true;
@@ -46,13 +48,18 @@ function closeSheet() {
     {opacity:0, transform:"translateY(10px)"}
   ], {duration:130, easing:"ease-in", fill:"forwards"});
   sheetMotion = animation;
-  animation.onfinish = () => {
-    if (sheetMotion !== animation) return;
-    d.close();
-    animation.cancel();
+  let settled = false;
+  const finish = () => {
+    if (settled || token !== sheetToken) return;
+    settled = true;
     sheetMotion = null;
     sheetClosing = false;
+    animation.cancel();
+    if (d.open) d.close();
   };
+  animation.onfinish = finish;
+  // 兜底：部分 WebView 在 <dialog> 上不派发 finish，否则 sheetClosing 卡在 true，之后什么都关不掉。
+  setTimeout(finish, 350);
 }
 function openSheet(label, body, actions = "", includeClose = true) {
   if ($("required-update").open) return;

@@ -3204,3 +3204,128 @@ body.card-dragging { overflow:hidden; overscroll-behavior:none; }
 .timing-bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #7dd3fc); }
 .timing-ms { font-size: 12px; color: #333; text-align: right; font-variant-numeric: tabular-nums; }
 .timing-more { margin-top: 12px; font-size: 11px; color: #8a8a8e; text-align: center; }
+
+/* ── 课表排版上限（0.6.1 维护）：大字体 + 6~7 天有课时，网格不能被挤爆 ──
+   规则：1) 课表内的标题/按钮/日期头/时间轴只用 --tt-cap（最多 1.12 倍）放大；
+         2) 课程名与地点用 --tt-text（最多 1.08 倍），窄列里保证每行至少两个汉字；
+         3) 日期头改成上下两行（星期在上、日期在下），超宽省略而不是溢出去压邻居；
+         4) 课程卡固定填满列宽，文字统一 line-clamp 省略，绝不越界。 */
+.timetable {
+  /* 顶栏临界值：字号再大也按 1.22 封顶；窄屏再降（见下方 350px 媒体查询）。 */
+  --tt-cap: min(var(--font-scale), 1.22);
+  --tt-sub: min(var(--font-scale), 1.05);
+  --tt-axis: clamp(34px, 9.5vw, 46px);
+}
+.tt-week,
+.schedule-preview {
+  --tt-label: min(var(--schedule-text, 1), 1.05);
+  --tt-text: min(var(--schedule-text, 1), 1.08);
+}
+.timetable .tt-toolbar .weekctl { min-width: 0; }
+.timetable .tt-toolbar .weekctl h1 {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: calc(clamp(22px, 6.9vw, 30px) * var(--tt-cap));
+  letter-spacing: -0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.timetable .tt-toolbar .subtitle {
+  font-size: calc(10px * var(--tt-sub));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.timetable .tt-legend {
+  grid-column: 1;
+  grid-row: 3;
+  flex-wrap: nowrap;
+  gap: 8px;
+  overflow: hidden;
+  font-size: calc(10px * var(--tt-sub));
+  white-space: nowrap;
+}
+/* 按钮在右侧、与「第 N 周 + 副标题 + 考试/考查注释」整块垂直居中（对齐参考稿），不和标题单独成行。 */
+.timetable .tt-actions { flex-wrap: nowrap; justify-content: flex-end; grid-column: 2; grid-row: 1 / 4; align-self: center; }
+.timetable .tt-actions button { font-size: calc(13px * var(--tt-cap)); }
+.timetable .tt-days,
+.timetable .tt-body {
+  grid-template-columns: var(--tt-axis) repeat(var(--days), minmax(0, 1fr));
+  column-gap: 3px;
+  padding-inline: 4px;
+}
+.tt-week .dayhead {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-content: center;
+  gap: 0;
+  padding: 3px 0 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+.tt-week .dayhead span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--tt-label));
+  line-height: 1.2;
+}
+.tt-week .dayhead b {
+  white-space: nowrap;
+  font-size: calc(15px * var(--tt-label));
+  line-height: 1.15;
+}
+.tt-week .month-label { font-size: calc(10px * var(--tt-label)); }
+/* 5~6 天时列够宽，日期头恢复「周一 14」横排（与设计稿一致）；7 天用上下两行防重叠。 */
+.tt-week.tt-inline-heads .dayhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 0 6px;
+}
+.tt-week .time-axis { overflow: hidden; }
+.tt-week .time-axis b { font-size: calc(12px * var(--tt-label)); line-height: 1.1; }
+.tt-week .time-axis small {
+  font-size: calc(9px * var(--tt-label));
+  line-height: 1.05;
+  white-space: nowrap;
+}
+.tt-week .lesson {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding-inline: 2px;
+}
+.tt-week .lesson strong {
+  font-size: calc(clamp(12px, 3.55vw, 17px) * var(--tt-text));
+  line-height: 1.2;
+}
+.tt-week .lesson small {
+  font-size: calc(clamp(10px, 2.7vw, 12px) * var(--tt-text));
+  line-height: 1.2;
+}
+.tt-week .lesson .rule-chip,
+.tt-week .lesson .alternatives { font-size: calc(8px * var(--tt-label)); padding: 0 2px; }
+@media (max-width: 400px) {
+  /* 按钮必须和「第 N 周」留在同一行：只收紧间距与内边距，不要把动作区分到第二行。 */
+  .timetable .tt-actions { gap: 3px; }
+  .timetable .tt-actions button { min-width: 32px; padding: 0 5px; }
+  .timetable .tt-actions .switch-group button { min-width: 30px; padding: 0 4px; }
+  .timetable .tt-actions .tt-more { min-width: 38px; }
+  .timetable .tt-days,
+  .timetable .tt-body { column-gap: 2px; padding-inline: 3px; }
+}
+@media (max-width: 379px) {
+  /* 360px 档：临界值再降一档，给「第一学期 · 1–18 周」留出完整一行。 */
+  .timetable { --tt-cap: min(var(--font-scale), 1.14); --tt-sub: min(var(--font-scale), 1); }
+}
+@media (max-width: 350px) {
+  /* 超窄屏：临界值再降一档，保证「第 N 周」和一排按钮仍然同排。 */
+  .timetable { --tt-cap: min(var(--font-scale), 1.08); --tt-sub: min(var(--font-scale), 1); }
+  .timetable .tt-actions { gap: 3px; }
+  .timetable .tt-actions button { min-width: 30px; padding: 0 5px; }
+  .timetable .tt-actions .tt-more { min-width: 38px; }
+}

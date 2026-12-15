@@ -17,7 +17,8 @@ const library = (() => {
   }
 
   function restoreSearchCache() {
-    if (state.items.length) return;
+    // 检索进行中不能恢复旧缓存：search() 刚把 state.items 清空，恢复会把 q 换回上一次的关键词。
+    if (searchActive || state.items.length) return;
     try {
       const raw = JSON.parse(localStorage.getItem(searchCacheKey) || "null");
       if (!raw || !Array.isArray(raw.items) || !raw.items.length) return;
@@ -30,6 +31,7 @@ const library = (() => {
   }
 
   let serial = 0, locations = null, revision = 0, next = null, fetching = false, moreError = false, frame = 0;
+  let searchActive = false;
   const pending = new Map();
   let warmImages = [];
   let detail = null;
@@ -98,9 +100,10 @@ const library = (() => {
     if (!q) { notice("请输入书名、作者或 ISBN"); return; }
     const token = ++revision;
     next = null; fetching = moreError = false; warmImages = [];
+    searchActive = true;
     Object.assign(state, {q, page: 1, items: [], done: false, total: 0, loading: true, error: ""});
-    if (tab === "library") render();
     try {
+      if (tab === "library") render();
       const page = readPage(await call("search", requestBody(1)));
       if (token !== revision) return;
       state.total = page.total; state.items = page.list; state.done = isEnd(page.list);
@@ -113,6 +116,8 @@ const library = (() => {
       if (token !== revision) return;
       state.error = e.message || "查询失败"; state.loading = false;
       if (tab === "library") render();
+    } finally {
+      searchActive = false;
     }
   }
 
