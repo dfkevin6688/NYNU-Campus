@@ -110,9 +110,9 @@ sudo DOMAIN=cat.example.com bash deploy.sh
 
 ## 版本与兼容性
 
-当前版本为 **[0.6.1](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.6.1)**（`versionCode 55`），最低支持 Android 8.0（API 26）。可在「我的 → 检查更新」升级，也可[下载签名 APK](https://github.com/dfkevin6688/NYNU-Campus/releases/download/v0.6.1/nynu-campus-0.6.1-55.apk) 覆盖安装。
+当前版本为 **[0.6.2](https://github.com/dfkevin6688/NYNU-Campus/releases/tag/v0.6.2)**（`versionCode 56`），最低支持 Android 8.0（API 26）。可在「我的 → 检查更新」升级，也可[下载签名 APK](https://github.com/dfkevin6688/NYNU-Campus/releases/download/v0.6.2/nynu-campus-0.6.2-56.apk) 覆盖安装。
 
-修复咪咪列表部分头像不显示的问题，缓存失效时自动重新加载。改进校园账号和姓名的恢复逻辑，避免认证超时误清已保存的密码。
+修复校园网 + 代理下的教务登录：0.6 重构引入的「非 VPN 才走校内入口」判据会让校园网里的登录误走 VPN 门户并收到 HTTP 401，现改为阻塞探测、优先认校园 DNS/地址，并在 VPN 门户与校内入口之间双向回退；统一认证提交后返回的 401 不再被当成页面加载失败。修复图书馆第二次检索被旧缓存覆盖、错误提示弹层点「暂不」后关不掉。课表在系统大字体 + 多天有课时重新排版：顶栏标题与按钮有字号临界值、按钮与标题块垂直居中、日期头与课程列对齐、周六周日都有课时 7 列不重叠。`cats.js` 由 3,263 行拆成 9 个模块（`cats.js` 641 行）。
 
 0.6 是一次以工程结构为主的版本：`app.js` 从 4,052 行拆成 16 个页面模块（现在 833 行）、解析规则独立成带单测的 `parsers.js`、原生新增统一网络层 `Http` 与同步基类 `WebViewSyncBase`。行为上修掉了「会话过期被误判成学号缺失」「图书馆同步卡死」「登录后立刻掉线」三处老问题，并把校内直连的判定改成「非 VPN 且校内教务域名可达」。凭据保存改为默认勾选，只有密码真的失效才要求重新输入。
 

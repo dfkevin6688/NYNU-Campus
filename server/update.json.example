@@ -1,8 +1,8 @@
 {
-  "versionCode": 55,
+  "versionCode": 56,
   "minVersionCode": 44,
-  "versionName": "0.6.1",
-  "notes": "修复咪咪列表部分头像不显示的问题，缓存失效时自动重新加载。改进校园账号和姓名的恢复逻辑，避免认证超时误清已保存的密码。",
-  "apk": "/releases/nynu-campus-0.6.1-55.apk",
+  "versionName": "0.6.2",
+  "notes": "修复校园网/代理下的教务登录与 401 提示、图书第二次检索、弹层关不掉；课表大字体与多天排版优化；cats.js 拆分。",
+  "apk": "/releases/nynu-campus-0.6.2-56.apk",
   "sha256": "REPLACE_WITH_64_HEX_SHA256"
 }
