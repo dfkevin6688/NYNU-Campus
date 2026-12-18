@@ -1,5 +1,11 @@
 # 南师一览
 
+> [!WARNING]
+> **本仓库已停止维护（Deprecated / Archived）。** 旧 Java/WebView 0.6.x 线不再更新，也不再接收问题反馈，仅保留作历史存档。
+>
+> **新项目（0.7.0 Kotlin + Jetpack Compose 原生版）已迁移到新仓库：[dfkevin6688/NYNU-Campus-Kotlin](https://github.com/dfkevin6688/NYNU-Campus-Kotlin)**
+> 请前往新仓库查看最新说明、源码、构建方式与问题反馈。
+
 南师一览是一款面向南阳师范学院学生的轻量 Android 校园工具。打开「今天」就能看到下一节课、近期作业、宿舍剩余电量和图书馆入口，不用在教务系统、学习通和几个校园站点之间来回切换。
 
 这是一个用 Vibe Coding 方式做出来的个人项目，开发中使用 ChatGPT 6.2Astra,sol , DeepSeek V4.1(1017) 辅助实现、调试和迭代。本项目不是学校、学习通或图书馆的官方应用。课表、考试、成绩、作业要求、宿舍余额和图书到期日以官方平台为准。
